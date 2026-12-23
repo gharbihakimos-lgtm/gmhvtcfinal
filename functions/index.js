@@ -4,6 +4,7 @@ const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { setGlobalOptions } = require("firebase-functions/v2");
 const { defineSecret } = require("firebase-functions/params");
 const { createRideQuote: buildQuote, requireQuote } = require("./quotes");
+const { releaseCheckout } = require("./webCheckoutRelease");
 const admin = require("firebase-admin");
 const nodemailer = require("nodemailer");
 const stripeSecretKey = defineSecret("STRIPE_SECRET_KEY");
@@ -474,6 +475,25 @@ exports.createWebCheckoutSession = onCall({ secrets: [stripeSecretKey] }, async 
       cancel_url: `${returnBase}?checkout=cancel`,
     });
 
+    // Trace pour la compensation : si la course n'est jamais créée, le job
+    // planifié libère le paiement autorisé au bout de 30 minutes.
+    try {
+      const paymentIntentId = typeof session.payment_intent === 'string'
+        ? session.payment_intent
+        : session.payment_intent?.id;
+      await admin.firestore().collection('checkoutAttempts').doc(session.id).set({
+        userId: auth.uid,
+        quoteId: quote.quoteId,
+        sessionId: session.id,
+        paymentIntentId: paymentIntentId || null,
+        amountCents: amount,
+        status: 'pending',
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      }, { merge: true });
+    } catch (traceError) {
+      console.error('checkoutAttempts trace failed:', traceError);
+    }
+
     return {
       url: session.url,
       sessionId: session.id,
@@ -481,6 +501,72 @@ exports.createWebCheckoutSession = onCall({ secrets: [stripeSecretKey] }, async 
   } catch (error) {
     console.error('Stripe Checkout error:', error);
     throw new HttpsError('internal', error.message);
+  }
+});
+
+exports.releaseWebCheckoutPayment = onCall({ secrets: [stripeSecretKey] }, async (request) => {
+  if (!request.auth) {
+    throw new HttpsError('unauthenticated', 'Authentication is required.');
+  }
+  return releaseCheckout({
+    db: admin.firestore(),
+    stripe: getStripe(),
+    sessionId: request.data?.sessionId,
+    userId: request.auth.uid,
+  });
+});
+
+// Filet de sécurité : libère les paiements dont la course n'a jamais été
+// créée (app fermée, erreur réseau, échec d'écriture).
+exports.releaseOrphanCheckoutAttempts = onSchedule('every 10 minutes', async () => {
+  const db = admin.firestore();
+  const cutoff = new Date(Date.now() - 30 * 60 * 1000);
+  const snap = await db.collection('checkoutAttempts')
+    .where('status', '==', 'pending')
+    .where('createdAt', '<', cutoff)
+    .limit(100).get();
+  if (snap.empty) return;
+
+  const stripe = getStripe();
+  for (const doc of snap.docs) {
+    const attempt = doc.data();
+    try {
+      if (!attempt.paymentIntentId) {
+        await doc.ref.update({
+          status: 'expired_no_payment',
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        continue;
+      }
+      const linked = await db.collection('rides')
+        .where('paymentIntentId', '==', attempt.paymentIntentId)
+        .limit(1).get();
+      if (!linked.empty) {
+        await doc.ref.update({
+          status: 'linked',
+          rideId: linked.docs[0].id,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        continue;
+      }
+      const result = await releaseCheckout({
+        db, stripe,
+        sessionId: attempt.sessionId,
+        userId: attempt.userId,
+      });
+      await doc.ref.update({
+        status: 'released',
+        release: result,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    } catch (error) {
+      console.error('releaseOrphanCheckoutAttempts: failed', doc.id, error);
+      await doc.ref.update({
+        status: 'release_failed',
+        lastError: String(error?.message || error),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }).catch(() => {});
+    }
   }
 });
 

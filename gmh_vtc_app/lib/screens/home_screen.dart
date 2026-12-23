@@ -285,6 +285,15 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         );
       }
     } catch (e) {
+      // Le paiement est autorisé mais la course n'existe pas : on libère le
+      // paiement immédiatement, sinon le job planifié le fera dans 30 min.
+      try {
+        await FirebaseFunctions.instanceFor(region: 'europe-west1')
+            .httpsCallable('releaseWebCheckoutPayment')
+            .call({'sessionId': sessionId});
+      } catch (releaseError) {
+        debugPrint('Could not release web checkout: ***');
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
