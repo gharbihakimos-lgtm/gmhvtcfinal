@@ -146,6 +146,53 @@ service cloud.firestore {
             && request.resource.data.get('targetDriverId', null) == null));
     }
 
+    /**
+     * Le prix d'une course doit être garanti par un devis serveur (rideQuotes).
+     * Le client envoie quoteId + les montants/distance du devis : tout est
+     * comparé au document créé par la fonction createRideQuote.
+     */
+    function quoteMatches(quoteId) {
+      let q = get(/databases/$(database)/documents/rideQuotes/$(quoteId)).data;
+      let data = request.resource.data;
+      let scheduled = data.get('scheduledAt', null);
+      let base = q.userId == request.auth.uid
+        && q.expiresAt > request.time
+        && (q.vehicleId != 'group' || data.get('paymentMethod', '') == 'Espèces')
+        && q.price == data.price
+        && q.basePrice == data.basePrice
+        && q.promoDiscount == data.promoDiscount
+        && q.distanceKm == data.distanceKm
+        && q.durationMins == data.durationMins
+        && (data.get('promoDiscount', 0) == 0
+          || (data.get('promoId', null) == q.promoId
+            && data.get('promoCode', null) == q.promoCode))
+        && ((scheduled == null && q.scheduledAt == null)
+          || (scheduled != null && q.scheduledAt != null && q.scheduledAt == scheduled));
+      let perVehicle = data.get('groupIndex', null) is int
+        ? (int(data.groupIndex) >= 0
+          && int(data.groupIndex) < q.vehicles.size()
+          && q.vehicles[int(data.groupIndex)].name == data.vehicleType
+          && q.vehicles[int(data.groupIndex)].price == data.price
+          && q.vehicles[int(data.groupIndex)].basePrice == data.basePrice
+          && q.vehicles[int(data.groupIndex)].promoDiscount == data.promoDiscount)
+        : (q.vehicles.size() == 1
+          && q.vehicles[0].name == data.vehicleType
+          && q.vehicles[0].price == data.price
+          && q.vehicles[0].basePrice == data.basePrice
+          && q.vehicles[0].promoDiscount == data.promoDiscount);
+      return base && perVehicle;
+    }
+
+    function quoteBindingValid() {
+      let data = request.resource.data;
+      let quoteId = data.get('quoteId', null);
+      return data.keys().hasAll(['quoteId', 'price', 'basePrice', 'promoDiscount',
+        'distanceKm', 'durationMins', 'vehicleType'])
+        && quoteId is string
+        && exists(/databases/$(database)/documents/rideQuotes/$(quoteId))
+        && quoteMatches(quoteId);
+    }
+
     match /admins/{userId} {
       allow get: if isAdmin() || isOwner(userId);
       allow list: if isAdmin();
@@ -262,9 +309,7 @@ service cloud.firestore {
         && request.resource.data.clientId == request.auth.uid
         && request.resource.data.get('userId', request.auth.uid) == request.auth.uid
         && request.resource.data.status in ['pending', 'scheduled']
-        && ((request.resource.data.get('groupId', null) == null
-            && request.resource.data.get('vehicleType', '') != 'Groupe')
-          || request.resource.data.get('paymentMethod', '') == 'Espèces'));
+        && quoteBindingValid());
       allow update: if isAdmin()
         || (signedIn()
           && isApprovedDriver()
@@ -369,6 +414,13 @@ service cloud.firestore {
 
     match /promo_codes/{promoId} {
       allow read, write: if isAdmin();
+    }
+
+    match /rideQuotes/{quoteId} {
+      // Écrits uniquement par les Cloud Functions (admin SDK) : un client qui
+      // pourrait créer/modifier un devis pourrait falsifier son prix.
+      allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+      allow create, update, delete: if isAdmin();
     }
 
     match /users_driver/{userId} {

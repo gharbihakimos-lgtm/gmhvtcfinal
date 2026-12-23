@@ -3,6 +3,7 @@ const { onDocumentCreated, onDocumentUpdated } = require("firebase-functions/v2/
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { setGlobalOptions } = require("firebase-functions/v2");
 const { defineSecret } = require("firebase-functions/params");
+const { createRideQuote: buildQuote, requireQuote } = require("./quotes");
 const admin = require("firebase-admin");
 const nodemailer = require("nodemailer");
 const stripeSecretKey = defineSecret("STRIPE_SECRET_KEY");
@@ -311,6 +312,32 @@ exports.notifyRideChatMessage = onDocumentCreated("rides/{rideId}/messages/{mess
 
 // --- STRIPE FUNCTIONS ---
 
+// --- DEVIS COTE SERVEUR ---
+// Le client envoie uniquement coordonnées + véhicule (+ promo). Le serveur calcule
+// l'itinéraire, le prix et la promo, puis écrit rideQuotes/{id}. Le montant Stripe
+// et le prix stockés proviennent de ce devis : un client ne peut plus inventer un prix.
+exports.createRideQuote = onCall({}, async (request) => {
+  if (!request.auth) {
+    throw new HttpsError('unauthenticated', 'Authentication is required.');
+  }
+  try {
+    return await buildQuote({ db: admin.firestore(), uid: request.auth.uid, input: request.data || {} });
+  } catch (error) {
+    const map = {
+      invalid_argument: 'invalid-argument',
+      route_unavailable: 'failed-precondition',
+      not_found: 'not-found',
+      'permission-denied': 'permission-denied',
+      permission_denied: 'permission-denied',
+      failed_precondition: 'failed-precondition',
+    };
+    const code = map[error.code];
+    if (code) throw new HttpsError(code, error.message);
+    console.error('createRideQuote:', error);
+    throw new HttpsError('internal', 'Impossible de calculer le devis.');
+  }
+});
+
 exports.createPaymentIntent = onCall({ secrets: [stripeSecretKey] }, async (request) => {
   const data = request.data;
   const auth = request.auth;
@@ -322,19 +349,26 @@ exports.createPaymentIntent = onCall({ secrets: [stripeSecretKey] }, async (requ
     );
   }
 
-  const amount = data.amount;
-  if (data.groupId || data.vehicleType === 'Groupe' || data.vehicleId === 'group') {
+  let quote;
+  try {
+    quote = await requireQuote(admin.firestore(), data.quoteId, auth.uid);
+  } catch (error) {
+    const code = {
+      'invalid-argument': 'invalid-argument',
+      'not-found': 'not-found',
+      'permission-denied': 'permission-denied',
+      'failed-precondition': 'failed-precondition',
+    }[error.code];
+    if (code) throw new HttpsError(code, error.message);
+    throw error;
+  }
+
+  if (quote.vehicleId === 'group') {
     throw new HttpsError('failed-precondition', 'Les courses Groupe sont disponibles uniquement en espèces.');
   }
-  const currency = String(data.currency || 'eur').toLowerCase();
+  const amount = quote.priceCents;
+  const currency = 'eur';
   const customerId = auth.uid;
-
-  if (!Number.isSafeInteger(amount) || amount < 50 || amount > 1000000 || currency !== 'eur') {
-    throw new HttpsError(
-      'invalid-argument',
-      'A valid euro amount is required.'
-    );
-  }
 
   try {
     const stripe = getStripe();
@@ -356,6 +390,8 @@ exports.createPaymentIntent = onCall({ secrets: [stripeSecretKey] }, async (requ
       paymentIntentId: paymentIntent.id,
       customer: customer.id,
       ephemeralKey: ephemeralKey.secret,
+      amount,
+      quoteId: quote.quoteId,
     };
   } catch (error) {
     console.error("Stripe error:", error);
@@ -387,18 +423,26 @@ exports.createWebCheckoutSession = onCall({ secrets: [stripeSecretKey] }, async 
     throw new HttpsError('unauthenticated', 'Authentication is required.');
   }
 
-  const amount = request.data?.amount;
-  if (request.data?.groupId || request.data?.vehicleType === 'Groupe' || request.data?.vehicleId === 'group') {
+  let quote;
+  try {
+    quote = await requireQuote(admin.firestore(), request.data?.quoteId, auth.uid);
+  } catch (error) {
+    const code = {
+      'invalid-argument': 'invalid-argument',
+      'not-found': 'not-found',
+      'permission-denied': 'permission-denied',
+      'failed-precondition': 'failed-precondition',
+    }[error.code];
+    if (code) throw new HttpsError(code, error.message);
+    throw error;
+  }
+
+  if (quote.vehicleId === 'group') {
     throw new HttpsError('failed-precondition', 'Les courses Groupe sont disponibles uniquement en espèces.');
   }
-  const currency = String(request.data?.currency || 'eur').toLowerCase();
-  const description = typeof request.data?.description === 'string'
-    ? request.data.description.slice(0, 120)
-    : 'Course GMH VTC';
-
-  if (!Number.isSafeInteger(amount) || amount < 50 || amount > 1000000 || currency !== 'eur') {
-    throw new HttpsError('invalid-argument', 'A valid euro amount is required.');
-  }
+  const amount = quote.priceCents;
+  const currency = 'eur';
+  const description = `Course GMH VTC — ${quote.vehicleName}`;
 
   try {
     const stripe = getStripe();
@@ -423,9 +467,9 @@ exports.createWebCheckoutSession = onCall({ secrets: [stripeSecretKey] }, async 
       ],
       payment_intent_data: {
         capture_method: 'manual',
-        metadata: { userId: auth.uid, source: 'web_checkout' },
+        metadata: { userId: auth.uid, quoteId: quote.quoteId, source: 'web_checkout' },
       },
-      metadata: { userId: auth.uid, source: 'web_checkout' },
+      metadata: { userId: auth.uid, quoteId: quote.quoteId, source: 'web_checkout' },
       success_url: `${returnBase}?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${returnBase}?checkout=cancel`,
     });

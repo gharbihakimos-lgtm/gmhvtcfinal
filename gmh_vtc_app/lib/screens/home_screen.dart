@@ -39,6 +39,7 @@ import 'support_screen.dart';
 import '../widgets/schedule_bottom_sheet.dart';
 import '../services/client_notification_service.dart';
 import '../services/push_notification_service.dart';
+import '../services/quote_service.dart';
 
 enum RideState {
   initial,
@@ -116,6 +117,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   String _paymentMethod = 'Carte bancaire';
   String? _previousNonGroupPaymentMethod;
   String? _currentPaymentIntentId;
+  RideQuote? _quote;
   String? _appliedPromo;
   String? _appliedPromoId;
   double _promoDiscount = 0.0;
@@ -245,6 +247,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         'basePrice': draft['basePrice'],
         'promoCode': draft['promoCode'],
         'promoDiscount': draft['promoDiscount'],
+        'quoteId': draft['quoteId'],
         'distanceKm': draft['distanceKm'],
         'durationMins': draft['durationMins'],
         'paymentMethod': draft['paymentMethod'] ?? 'Carte bancaire',
@@ -543,6 +546,21 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         CameraFit.bounds(bounds: bounds, padding: const EdgeInsets.all(50)));
   }
 
+  /// Devis serveur courant : seul ce prix peut être utilisé pour payer/créer la course.
+  Future<RideQuote> _fetchQuote({DateTime? scheduledAt}) async {
+    final pickup = _pickup!;
+    final destination = _destination!;
+    final result = await QuoteService.create(
+      pickup: pickup,
+      destination: destination,
+      vehicleId: _selectedVehicle.id,
+      passengers: _selectedVehicle.id == 'group' ? _groupPassengers : 1,
+      promoCode: _appliedPromo,
+      scheduledAt: scheduledAt,
+    );
+    return result;
+  }
+
   Future<void> _requestRide() async {
     final currentUser = FirebaseAuth.instance.currentUser;
     if (currentUser == null) {
@@ -575,6 +593,29 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     double finalPrice =
         math.max(0.0, basePrice - _promoDiscount); // Apply discount
     if (_paymentMethod != 'Espèces' && finalPrice < 0.50) {
+      setState(() => _rideState = RideState.route_calculated);
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text(
+            'Le paiement par carte nécessite un montant d’au moins 0,50 €. Choisissez Espèces pour utiliser cette réduction.'),
+      ));
+      return;
+    }
+
+    // Le prix est calculé et validé par le serveur (devis). Le client ne choisit
+    // pas le montant : il consomme le devis pour le paiement et la création.
+    try {
+      _quote = await _fetchQuote();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _rideState = RideState.route_calculated);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Impossible de calculer le prix : $e')),
+      );
+      return;
+    }
+
+    if (_paymentMethod != 'Espèces' && _quote!.price < 0.50) {
+      if (!mounted) return;
       setState(() => _rideState = RideState.route_calculated);
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
         content: Text(
@@ -648,14 +689,15 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
               'destinationAddress': _destination!.address,
               'destinationLat': _destination!.lat,
               'destinationLng': _destination!.lng,
-              'vehicleType': _selectedVehicle.name,
-              'price': finalPrice,
-              'basePrice': basePrice,
+              'vehicleType': _quote!.vehicleName,
+              'price': _quote!.price,
+              'basePrice': _quote!.basePrice,
               'promoCode': _appliedPromo,
               'promoId': _appliedPromoId,
-              'promoDiscount': _promoDiscount,
-              'distanceKm': _routeInfo!.distanceKm,
-              'durationMins': _routeInfo!.durationMinutes,
+              'promoDiscount': _quote!.promoDiscount,
+              'quoteId': _quote!.quoteId,
+              'distanceKm': _quote!.distanceKm,
+              'durationMins': _quote!.durationMins,
               'paymentMethod': _paymentMethod,
             };
             await prefs.setString(_webCheckoutDraftKey, jsonEncode(draft));
@@ -665,11 +707,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             final res = await FirebaseFunctions.instanceFor(region: 'europe-west1')
                 .httpsCallable('createWebCheckoutSession')
                 .call({
-              'amount': (finalPrice * 100).round(),
-              'currency': 'eur',
-              'vehicleId': _selectedVehicle.id,
-              'vehicleType': _selectedVehicle.name,
-              'description': '${_selectedVehicle.name} • ${_pickup!.shortName} → ${_destination!.shortName}',
+              'quoteId': _quote!.quoteId,
               'returnUrl': returnBase,
             });
             final checkoutUrl = res.data['url'] as String?;
@@ -701,10 +739,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
               FirebaseFunctions.instanceFor(region: 'europe-west1')
                   .httpsCallable('createPaymentIntent');
           final result = await callable.call({
-            'amount': (finalPrice * 100).round(), // Stripe prend des centimes
-            'currency': 'eur',
-            'vehicleId': _selectedVehicle.id,
-            'vehicleType': _selectedVehicle.name,
+            'quoteId': _quote!.quoteId,
           });
 
           final clientSecret = result.data['clientSecret'];
@@ -764,13 +799,10 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
       if (_selectedVehicle.id == 'group') {
         final fleet = _calculateGroupFleet(_groupPassengers);
-        final rawPrices = fleet
-            .map((vehicle) =>
-                PricingService.calculatePrice(vehicle, _routeInfo!))
-            .toList();
-        final rawTotal = rawPrices.fold<double>(0, (sum, price) => sum + price);
-        var allocatedPrice = 0.0;
-        var allocatedBasePrice = 0.0;
+        final breakdown = _quote!.vehicles;
+        if (breakdown.length != fleet.length) {
+          throw StateError('Flotte incompatible avec le devis serveur.');
+        }
         final groupId = FirebaseFirestore.instance.collection('rides').doc().id;
         _currentGroupId = groupId;
         final otpCode = (1000 + math.Random().nextInt(9000)).toString();
@@ -778,26 +810,15 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         final groupRideRefs = <DocumentReference<Map<String, dynamic>>>[];
         for (var i = 0; i < fleet.length; i++) {
           final v = fleet[i];
-          final vPrice = i == fleet.length - 1
-              ? (finalPrice - allocatedPrice)
-              : (rawTotal == 0
-                  ? finalPrice / fleet.length
-                  : (finalPrice * rawPrices[i] / rawTotal * 100).round() / 100);
-          final vBasePrice = i == fleet.length - 1
-              ? basePrice - allocatedBasePrice
-              : (rawTotal == 0
-                  ? basePrice / fleet.length
-                  : (basePrice * rawPrices[i] / rawTotal * 100).round() / 100);
-          allocatedPrice += vPrice;
-          allocatedBasePrice += vBasePrice;
+          final part = breakdown[i];
+          final vPrice = part.price;
+          final vBasePrice = part.basePrice;
           final vProposedDrivers = getDriversForVehicle(v.name);
           final vTargetDriverId =
               vProposedDrivers.isNotEmpty ? vProposedDrivers.first : null;
 
           final rideData = {
             'groupId': groupId,
-            'groupIndex': i,
-            'groupTotal': fleet.length,
             'userId': user!.uid,
             'clientId': user!.uid,
             'status': 'pending',
@@ -822,13 +843,16 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             'destinationAddress': _destination!.address,
             'destinationLat': _destination!.lat,
             'destinationLng': _destination!.lng,
-            'vehicleType': v.name,
+            'vehicleType': part.name,
             'price': vPrice,
             'basePrice': vBasePrice,
             'promoCode': _appliedPromo,
-            'promoDiscount': vBasePrice - vPrice,
-            'distanceKm': _routeInfo!.distanceKm,
-            'durationMins': _routeInfo!.durationMinutes,
+            'promoDiscount': part.promoDiscount,
+            'quoteId': _quote!.quoteId,
+            'groupIndex': i,
+            'groupTotal': breakdown.length,
+            'distanceKm': _quote!.distanceKm,
+            'durationMins': _quote!.durationMins,
             'paymentMethod': _paymentMethod,
             'targetDriverId': vTargetDriverId,
             'proposedDrivers': vProposedDrivers,
@@ -892,13 +916,14 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           'destinationAddress': _destination!.address,
           'destinationLat': _destination!.lat,
           'destinationLng': _destination!.lng,
-          'vehicleType': _selectedVehicle.name,
-          'price': finalPrice,
-          'basePrice': basePrice,
+          'vehicleType': _quote!.vehicleName,
+          'price': _quote!.price,
+          'basePrice': _quote!.basePrice,
           'promoCode': _appliedPromo,
-          'promoDiscount': _promoDiscount,
-          'distanceKm': _routeInfo!.distanceKm,
-          'durationMins': _routeInfo!.durationMinutes,
+          'promoDiscount': _quote!.promoDiscount,
+          'quoteId': _quote!.quoteId,
+          'distanceKm': _quote!.distanceKm,
+          'durationMins': _quote!.durationMins,
           'paymentMethod': _paymentMethod,
           'paymentIntentId': _currentPaymentIntentId,
           'targetDriverId': vTargetDriverId,
@@ -992,25 +1017,27 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             );
             return;
           }
-          final price = PricingService.calculatePrice(
-              _selectedVehicle, _routeInfo!,
-              passengers: _groupPassengers);
-          final scheduledTotal = math.max(0.0, price - _promoDiscount);
           try {
+            final quote = await _fetchQuote(scheduledAt: scheduledAt);
             final rides = FirebaseFirestore.instance.collection('rides');
             final fleet = _selectedVehicle.id == 'group'
                 ? _calculateGroupFleet(_groupPassengers)
                 : [_selectedVehicle];
+            final breakdown = quote.vehicles;
+            if (breakdown.length != fleet.length) {
+              throw StateError('Flotte incompatible avec le devis serveur.');
+            }
             final groupId = fleet.length > 1 ? rides.doc().id : null;
             final batch = FirebaseFirestore.instance.batch();
             final rideRefs = <DocumentReference<Map<String, dynamic>>>[];
             for (var index = 0; index < fleet.length; index++) {
               final rideRef = rides.doc();
               rideRefs.add(rideRef);
+              final part = breakdown[index];
               batch.set(rideRef, {
                 if (groupId != null) 'groupId': groupId,
                 if (groupId != null) 'groupIndex': index,
-                if (groupId != null) 'groupTotal': fleet.length,
+                if (groupId != null) 'groupTotal': breakdown.length,
                 'userId': user!.uid,
                 'clientId': user!.uid,
                 'status': 'scheduled',
@@ -1035,13 +1062,14 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                 'destinationAddress': _destination!.address,
                 'destinationLat': _destination!.lat,
                 'destinationLng': _destination!.lng,
-                'vehicleType': fleet[index].name,
-                'price': scheduledTotal / fleet.length,
-                'basePrice': price / fleet.length,
+                'vehicleType': part.name,
+                'price': part.price,
+                'basePrice': part.basePrice,
                 'promoCode': _appliedPromo,
-                'promoDiscount': _promoDiscount / fleet.length,
-                'distanceKm': _routeInfo!.distanceKm,
-                'durationMins': _routeInfo!.durationMinutes,
+                'promoDiscount': part.promoDiscount,
+                'quoteId': quote.quoteId,
+                'distanceKm': quote.distanceKm,
+                'durationMins': quote.durationMins,
                 'paymentMethod': effectivePaymentMethod,
                 'scheduledAt': Timestamp.fromDate(scheduledAt),
                 'createdAt': FieldValue.serverTimestamp(),
