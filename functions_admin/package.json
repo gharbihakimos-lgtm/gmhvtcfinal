@@ -1,0 +1,16 @@
+{
+  "name": "functions_admin",
+  "description": "Admin user management Cloud Functions for GMH VTC",
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": "22"
+  },
+  "main": "index.js",
+  "dependencies": {
+    "firebase-admin": "^13.10.0",
+    "firebase-functions": "^7.4.1"
+  },
+  "private": true
+}

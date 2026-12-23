@@ -1,0 +1,197 @@
+import 'package:flutter/material.dart';
+import '../theme/app_theme.dart';
+
+class LegalScreen extends StatelessWidget {
+  const LegalScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: context.bg,
+      appBar: AppBar(
+        backgroundColor: context.bg,
+        elevation: 0,
+        leading: IconButton(
+          icon: Icon(Icons.arrow_back_ios, color: context.textPrimary),
+          onPressed: () => Navigator.pop(context),
+        ),
+        title: Text(
+          'Mentions Légales',
+          style: TextStyle(
+            color: context.textPrimary,
+            fontSize: 18,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        centerTitle: true,
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // ─── Section 1 : CGU ───
+            _buildSectionHeader(context, 'CONDITIONS GÉNÉRALES D\'UTILISATION'),
+            const SizedBox(height: 16),
+
+            _buildParagraph(context, 'Objet du service',
+                'La plateforme GMH VTC met en relation des utilisateurs avec des chauffeurs privés titulaires d\'une carte professionnelle VTC. '
+                    'Le service permet la réservation de trajets à la demande ou programmés, dans le respect de la réglementation française en vigueur relative au transport de personnes. '
+                    'L\'utilisation de l\'application implique l\'acceptation pleine et entière des présentes conditions générales d\'utilisation.'),
+            const SizedBox(height: 12),
+
+            _buildParagraph(context, 'Inscription et compte utilisateur',
+                'Pour accéder au service, l\'utilisateur doit créer un compte en fournissant des informations exactes et à jour, notamment son adresse email et un mot de passe sécurisé. '
+                    'L\'utilisateur est responsable de la confidentialité de ses identifiants de connexion. '
+                    'Toute activité réalisée depuis son compte est réputée avoir été effectuée par l\'utilisateur lui-même. '
+                    'GMH VTC se réserve le droit de suspendre ou de supprimer tout compte en cas de violation des présentes conditions.'),
+            const SizedBox(height: 12),
+
+            _buildParagraph(context, 'Utilisation du service',
+                'L\'utilisateur s\'engage à utiliser le service de manière conforme à sa destination. '
+                    'Il est interdit d\'utiliser la plateforme à des fins illicites, frauduleuses ou portant atteinte aux droits de tiers. '
+                    'Les réservations passées via l\'application constituent un engagement ferme. '
+                    'Toute annulation tardive ou absence non signalée pourra donner lieu à des frais conformément à la grille tarifaire en vigueur.'),
+            const SizedBox(height: 12),
+
+            _buildParagraph(context, 'Responsabilités',
+                'GMH VTC agit en qualité d\'intermédiaire technique entre les utilisateurs et les chauffeurs partenaires. '
+                    'La société ne saurait être tenue responsable des retards liés aux conditions de circulation, des dommages causés par un tiers ou des événements de force majeure. '
+                    'Les chauffeurs partenaires sont des professionnels indépendants, assurés et titulaires de toutes les autorisations nécessaires à l\'exercice de leur activité.'),
+            const SizedBox(height: 12),
+
+            _buildParagraph(context, 'Données personnelles',
+                'Les données personnelles collectées dans le cadre de l\'utilisation du service sont traitées conformément à la réglementation en vigueur, '
+                    'notamment le Règlement Général sur la Protection des Données (RGPD). '
+                    'Pour plus d\'informations, veuillez consulter notre Politique de Confidentialité ci-dessous.'),
+
+            const SizedBox(height: 32),
+            Divider(color: context.divider),
+            const SizedBox(height: 32),
+
+            // ─── Section 2 : Politique de confidentialité ───
+            _buildSectionHeader(context, 'POLITIQUE DE CONFIDENTIALITÉ'),
+            const SizedBox(height: 16),
+
+            _buildParagraph(context, 'Collecte de données',
+                'Dans le cadre de l\'utilisation de l\'application GMH VTC, nous collectons les données suivantes : '
+                    'nom, prénom, adresse email, numéro de téléphone, données de localisation GPS lors des trajets, '
+                    'informations de paiement (traitées de manière sécurisée par nos prestataires certifiés PCI-DSS), '
+                    'et historique des courses. Ces données sont nécessaires à la fourniture du service et à l\'amélioration de l\'expérience utilisateur.'),
+            const SizedBox(height: 12),
+
+            _buildParagraph(context, 'Droits de l\'utilisateur',
+                'Conformément au RGPD, vous disposez d\'un droit d\'accès, de rectification, de portabilité et de suppression de vos données personnelles. '
+                    'Vous pouvez également vous opposer au traitement de vos données ou demander la limitation de celui-ci. '
+                    'Pour exercer ces droits, vous pouvez nous contacter à l\'adresse suivante : contact@gmhvtc.fr. '
+                    'Nous nous engageons à traiter votre demande dans un délai maximum de 30 jours.'),
+            const SizedBox(height: 12),
+
+            _buildParagraph(context, 'Suppression des données',
+                'Vous pouvez demander la suppression de votre compte et de l\'ensemble de vos données personnelles à tout moment. '
+                    'La suppression sera effective dans un délai de 72 heures suivant la demande, '
+                    'sous réserve des obligations légales de conservation qui pourraient s\'appliquer (notamment les obligations fiscales et comptables). '
+                    'Les données anonymisées à des fins statistiques pourront être conservées.'),
+            const SizedBox(height: 12),
+
+            _buildParagraph(context, 'Cookies et traceurs',
+                'L\'application GMH VTC utilise des technologies de suivi limitées et strictement nécessaires au bon fonctionnement du service. '
+                    'Aucun cookie publicitaire n\'est utilisé. '
+                    'Les données de session et de préférences utilisateur sont stockées localement sur l\'appareil. '
+                    'Vous pouvez gérer vos préférences de confidentialité depuis les paramètres de l\'application.'),
+
+            const SizedBox(height: 32),
+            Divider(color: context.divider),
+            const SizedBox(height: 32),
+
+            // ─── Section 3 : Mentions légales ───
+            _buildSectionHeader(context, 'MENTIONS LÉGALES'),
+            const SizedBox(height: 16),
+
+            _buildInfoRow(context, 'Raison sociale', 'GMH MOTORS SASU'),
+            _buildInfoRow(context, 'Capital', '10 000 €'),
+            _buildInfoRow(context, 'Siège social', '280 rue de fougeres 35700 Rennes'),
+            _buildInfoRow(context, 'SIRET', '99274590100015'),
+            _buildInfoRow(context, 'RCS', 'Rennes'),
+            _buildInfoRow(context, 'Dir. publication', 'Gharbi Mohamed Hakim'),
+            _buildInfoRow(context, 'Email', 'contact@gmhvtc.fr'),
+            _buildInfoRow(context, 'Hébergement', 'Firebase (Google LLC)'),
+            _buildInfoRow(context, 'Droit applicable', 'Droit français'),
+            _buildInfoRow(context, 'Juridiction compétente', 'Tribunal de commerce de Rennes'),
+
+            const SizedBox(height: 48),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSectionHeader(BuildContext context, String title) {
+    return Text(
+      title,
+      style: TextStyle(
+        color: context.textPrimary,
+        fontSize: 18,
+        fontWeight: FontWeight.w800,
+        letterSpacing: 0.5,
+      ),
+    );
+  }
+
+  Widget _buildParagraph(BuildContext context, String title, String body) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          title,
+          style: TextStyle(
+            color: context.textPrimary,
+            fontSize: 15,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          body,
+          style: TextStyle(
+            color: context.textSecondary,
+            fontSize: 14,
+            height: 1.6,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildInfoRow(BuildContext context, String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 150,
+            child: Text(
+              label,
+              style: TextStyle(
+                color: context.textSecondary,
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: TextStyle(
+                color: context.textPrimary,
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

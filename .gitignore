@@ -1,0 +1,48 @@
+carto.local.json
+
+# --- Dépendances ---
+node_modules/
+**/node_modules/
+
+# --- Builds / caches Flutter / Dart / Gradle ---
+build/
+**/build/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.gradle/
+**/.gradle/
+ios/Pods/
+ios/Flutter/Flutter.framework
+ios/Flutter/FlutterPods.bin
+macos/Flutter/Flutter.framework
+
+# --- Admin / Vite ---
+dist-ssr/
+*.tsbuildinfo
+*.local
+.env
+.env.*
+!.env.example
+
+# --- Clés de signature et secrets ---
+*.jks
+*.keystore
+key.properties
+*.pem
+serviceAccount*.json
+firebase-admin*.json
+
+# --- Logs / temporaire ---
+*.log
+firebase-debug.log*
+firestore-debug.log
+coverage/
+.coverage/
+captures/
+
+# --- Système / éditeur ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

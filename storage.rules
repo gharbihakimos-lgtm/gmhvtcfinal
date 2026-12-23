@@ -1,0 +1,56 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      let adminPath = /databases/(default)/documents/admins/$(request.auth.uid);
+      return signedIn() && (
+        (request.auth.token.email_verified == true
+          && request.auth.token.email in [
+            'admin@gmhvtc.com',
+            'admin@gmhvtc.fr',
+            'hakim@gmhvtc.com',
+            'admin@gmhmotors.fr',
+            'admin@gmh.fr',
+            'contact@gmhmotors.fr'
+          ])
+        || (firestore.exists(adminPath)
+          && firestore.get(adminPath).data.get('role', '') == 'admin')
+      );
+    }
+
+    function canReadDriverDocuments(driverId) {
+      let profilePath = /databases/(default)/documents/drivers/$(driverId);
+      return signedIn()
+        && request.auth.uid == driverId
+        && firestore.exists(profilePath)
+        && firestore.get(profilePath).data.get('status', 'pending_approval')
+          in ['pending_approval', 'approved'];
+    }
+
+    function canUploadDriverDocuments(driverId) {
+      let profilePath = /databases/(default)/documents/drivers/$(driverId);
+      return signedIn()
+        && request.auth.uid == driverId
+        && firestore.exists(profilePath)
+        && firestore.get(profilePath).data.get('status', 'pending_approval')
+          == 'pending_approval';
+    }
+
+    function validDriverDocumentUpload() {
+      return request.resource.size < 10 * 1024 * 1024
+        && (request.resource.contentType.matches('image/(jpeg|png)')
+          || request.resource.contentType == 'application/pdf');
+    }
+
+    match /drivers/{driverId}/documents/{fileName} {
+      allow read: if isAdmin() || canReadDriverDocuments(driverId);
+      allow create, update: if canUploadDriverDocuments(driverId)
+        && validDriverDocumentUpload();
+      allow delete: if isAdmin() || canUploadDriverDocuments(driverId);
+    }
+  }
+}
