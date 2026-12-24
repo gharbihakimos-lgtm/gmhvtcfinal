@@ -78,6 +78,32 @@ async function routePoint(start, end) {
   }
 }
 
+// Route geometry for browsers that cannot reach the routing service directly.
+async function routeGeometry(points) {
+  if (!Array.isArray(points) || points.length < 2 || points.length > 10) {
+    throw fail('invalid-argument', 'Nombre de points invalide.');
+  }
+  points.forEach((point) => assertPoint(point, 'itinéraire'));
+  const coords = points.map((point) => `${point.lng},${point.lat}`).join(';');
+  try {
+    const response = await fetch(`${OSRM_BASE_URL}/route/v1/driving/${coords}?overview=full&geometries=geojson`, {
+      signal: AbortSignal.timeout(ROUTE_TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error('Routing unavailable');
+    const route = (await response.json()).routes?.[0];
+    if (!route?.geometry?.coordinates?.length || !Number.isFinite(route.distance) || !Number.isFinite(route.duration)) {
+      throw new Error('Route unavailable');
+    }
+    return {
+      points: route.geometry.coordinates.map(([lng, lat]) => ({ lat, lng })),
+      distanceKm: route.distance / 1000,
+      durationMinutes: route.duration / 60,
+    };
+  } catch (_) {
+    throw fail('route_unavailable', 'Service de calcul d’itinéraire indisponible.');
+  }
+}
+
 async function getPricingConfig(db) {
   const snap = await db.collection('config').doc('pricing').get();
   return snap.exists ? snap.data() || {} : {};
@@ -250,6 +276,7 @@ module.exports = {
   createRideQuote,
   requireQuote,
   routePoint,
+  routeGeometry,
   getPricingConfig,
   findPromo,
 };

@@ -3,7 +3,7 @@ const { onDocumentCreated, onDocumentUpdated } = require("firebase-functions/v2/
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { setGlobalOptions } = require("firebase-functions/v2");
 const { defineSecret } = require("firebase-functions/params");
-const { createRideQuote: buildQuote, requireQuote } = require("./quotes");
+const { createRideQuote: buildQuote, requireQuote, routeGeometry } = require("./quotes");
 const { releaseCheckout } = require("./webCheckoutRelease");
 const admin = require("firebase-admin");
 const nodemailer = require("nodemailer");
@@ -317,6 +317,16 @@ exports.notifyRideChatMessage = onDocumentCreated("rides/{rideId}/messages/{mess
 // Le client envoie uniquement coordonnées + véhicule (+ promo). Le serveur calcule
 // l'itinéraire, le prix et la promo, puis écrit rideQuotes/{id}. Le montant Stripe
 // et le prix stockés proviennent de ce devis : un client ne peut plus inventer un prix.
+exports.getRideRoute = onCall({}, async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'Connexion requise.');
+  try {
+    return await routeGeometry(request.data?.points);
+  } catch (error) {
+    throw new HttpsError(error.code === 'invalid-argument' || error.code === 'invalid_argument'
+      ? 'invalid-argument' : 'failed-precondition', error.message);
+  }
+});
+
 exports.createRideQuote = onCall({}, async (request) => {
   if (!request.auth) {
     throw new HttpsError('unauthenticated', 'Authentication is required.');
@@ -819,6 +829,49 @@ exports.sendWelcomeEmail = onDocumentCreated({
     } catch (error) {
         console.error("Error sending welcome email:", error);
     }
+});
+
+async function notifyAdminsOfRegistration(event, accountType) {
+  const snap = event.data;
+  if (!snap) return;
+  const data = snap.data() || {};
+  const db = admin.firestore();
+  const name = [data.firstName, data.lastName].filter(Boolean).join(' ').trim() || 'Nom non renseigné';
+  const email = String(data.email || '').trim();
+  const title = accountType === 'driver' ? 'Nouvelle inscription chauffeur' : 'Nouvelle inscription client';
+  const message = `${name}${email ? ` (${email})` : ''} vient de créer un compte.`;
+  await db.collection('notifications').doc(`registration_${accountType}_${snap.id}`).set({
+    category: 'registration', accountType, userId: snap.id, title, message,
+    target: accountType === 'driver' ? 'drivers' : 'clients', status: 'new',
+    timestamp: admin.firestore.FieldValue.serverTimestamp(),
+  }, { merge: true });
+  try {
+    const transporter = nodemailer.createTransport({
+      host: 'smtp-relay.brevo.com', port: 587, secure: false,
+      auth: { user: brevoSmtpUser.value(), pass: brevoSmtpPassword.value() },
+    });
+    await transporter.sendMail({
+      from: '"GMH VTC" <contact@gmhmotors.fr>',
+      to: 'contact@gmhmotors.fr',
+      subject: title,
+      text: `${message}\nID du compte : ${snap.id}`,
+    });
+  } catch (error) {
+    console.error(`Admin registration email failed (${accountType}/${snap.id}):`, error);
+  }
+}
+
+exports.notifyAdminNewDriver = onDocumentCreated({
+  document: 'drivers/{driverId}', secrets: [brevoSmtpUser, brevoSmtpPassword],
+}, (event) => notifyAdminsOfRegistration(event, 'driver'));
+
+exports.notifyAdminNewClient = onDocumentCreated({
+  document: 'users/{userId}', secrets: [brevoSmtpUser, brevoSmtpPassword],
+}, async (event) => {
+  if (!event.data) return;
+  const driver = await admin.firestore().collection('drivers').doc(event.params.userId).get();
+  if (driver.exists) return;
+  return notifyAdminsOfRegistration(event, 'client');
 });
 
 const ALLOWED_ADMIN_EMAILS = [
