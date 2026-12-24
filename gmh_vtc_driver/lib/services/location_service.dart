@@ -51,7 +51,12 @@ class LocationService {
 
     late LocationSettings locationSettings;
 
-    if (defaultTargetPlatform == TargetPlatform.android) {
+    if (kIsWeb) {
+      locationSettings = const LocationSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 10,
+      );
+    } else if (defaultTargetPlatform == TargetPlatform.android) {
       locationSettings = AndroidSettings(
         accuracy: LocationAccuracy.high,
         distanceFilter: 10,
@@ -89,12 +94,34 @@ class LocationService {
           },
           onError: (e) {
             debugPrint('Erreur positionStream: $e');
+            _locationController.addError(e);
           },
         );
+    // Request an initial fix without blocking the online toggle. The browser
+    // can take time to obtain a position, especially on a stationary device.
+    unawaited(_publishInitialPosition());
+  }
+
+  Future<void> _publishInitialPosition() async {
+    try {
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 20),
+        ),
+      );
+      if (!isTracking) return;
+      _currentPosition = position;
+      _locationController.add(position);
+    } catch (error) {
+      debugPrint('Position initiale indisponible : $error');
+      if (isTracking) _locationController.addError(error);
+    }
   }
 
   void stopTracking() {
     _positionStreamSubscription?.cancel();
     _positionStreamSubscription = null;
+    _currentPosition = null;
   }
 }

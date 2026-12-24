@@ -57,6 +57,7 @@ class DatabaseService {
     double lng,
     bool isOnline, {
     String? vehicleType,
+    List<String>? vehicleCategories,
   }) async {
     if (!isOnline) {
       await _db.collection('driver_locations').doc(uid).delete();
@@ -72,6 +73,9 @@ class DatabaseService {
 
     if (vehicleType != null) {
       data['vehicleType'] = vehicleType;
+    }
+    if (vehicleCategories != null) {
+      data['vehicleCategories'] = vehicleCategories;
     }
 
     await _db
@@ -203,8 +207,9 @@ class DatabaseService {
     required String cancelReason,
     double? feeAmount,
   }) async {
-    final resolvedFee =
-        chargeFee ? (feeAmount ?? await getCancellationFee()) : 0.0;
+    final resolvedFee = chargeFee
+        ? (feeAmount ?? await getCancellationFee())
+        : 0.0;
     final Map<String, dynamic> data = {
       'status': 'cancelled',
       'cancelledBy': 'driver',

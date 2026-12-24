@@ -58,6 +58,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
   StreamSubscription<Position>? _locationSub;
   Timer? _locationHeartbeat;
   LatLng? _onlinePosition;
+  String _gpsStatus = 'Position GPS en attente';
 
   bool _isOnline = false;
   bool _showIncomingRide = false;
@@ -485,7 +486,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
         return;
       }
 
-      await _fetchDailyQuestProgress();
+      unawaited(_fetchDailyQuestProgress());
 
       try {
         final doc = await FirebaseFirestore.instance
@@ -519,7 +520,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
       try {
         _onlinePosition = null;
         await LocationService().startTracking();
-        _locationSub = LocationService().locationStream.listen((Position pos) {
+        void publishPosition(Position pos) {
           if (!mounted) return;
 
           double lat = pos.latitude;
@@ -544,11 +545,29 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
                 lng,
                 true,
                 vehicleType: _driverVehicleType,
+                vehicleCategories: _driverVehicleCategories,
               )
-              .catchError(
-                (Object error) => debugPrint('Position update failed: $error'),
-              );
-        });
+              .then((_) {
+                if (mounted && _gpsStatus != 'Position GPS transmise') {
+                  setState(() => _gpsStatus = 'Position GPS transmise');
+                }
+              })
+              .catchError((Object error) {
+                debugPrint('Position update failed: $error');
+                if (mounted)
+                  setState(() => _gpsStatus = 'Envoi GPS impossible : $error');
+              });
+        }
+
+        _locationSub = LocationService().locationStream.listen(
+          publishPosition,
+          onError: (Object error) {
+            if (mounted)
+              setState(() => _gpsStatus = 'GPS indisponible : $error');
+          },
+        );
+        final initialPosition = LocationService().currentPosition;
+        if (initialPosition != null) publishPosition(initialPosition);
         _locationHeartbeat?.cancel();
         _locationHeartbeat = Timer.periodic(const Duration(seconds: 20), (_) {
           final position = _onlinePosition;
@@ -560,6 +579,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
                 position.longitude,
                 true,
                 vehicleType: _driverVehicleType,
+                vehicleCategories: _driverVehicleCategories,
               )
               .catchError(
                 (Object error) => debugPrint('Position update failed: $error'),
@@ -1181,7 +1201,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
                               child: LinearProgressIndicator(
                                 value: _dailyQuestTarget > 0
                                     ? (_dailyRidesCompleted / _dailyQuestTarget)
-                                        .clamp(0.0, 1.0)
+                                          .clamp(0.0, 1.0)
                                     : 0.0,
                                 backgroundColor: context.divider,
                                 valueColor: AlwaysStoppedAnimation<Color>(
@@ -1511,6 +1531,24 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
                 ),
               ),
 
+            if (_isOnline)
+              Positioned(
+                bottom: bottomPadding + 88,
+                left: 20,
+                right: 20,
+                child: Material(
+                  color: Colors.black87,
+                  borderRadius: BorderRadius.circular(12),
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Text(
+                      _gpsStatus,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.white, fontSize: 12),
+                    ),
+                  ),
+                ),
+              ),
             // ═══════ BOTTOM BUTTON (ONLINE TOGGLE) ═══════
             Positioned(
               bottom: bottomPadding + 20,
@@ -1518,9 +1556,11 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
               right: 20,
               child: SlideActionButton(
                 onSlideComplete: _toggleOnline,
-                text: _isOnline
-                    ? 'GLISSER POUR HORS LIGNE'
-                    : 'GLISSER POUR EN LIGNE',
+                text: kIsWeb
+                    ? (_isOnline ? 'PASSER HORS LIGNE' : 'PASSER EN LIGNE')
+                    : (_isOnline
+                          ? 'GLISSER POUR HORS LIGNE'
+                          : 'GLISSER POUR EN LIGNE'),
                 baseColor: _isOnline
                     ? context.offline.withAlpha(200)
                     : context.online.withAlpha(200),
