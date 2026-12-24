@@ -450,7 +450,22 @@ exports.createWebCheckoutSession = onCall({ secrets: [stripeSecretKey] }, async 
     const customer = await getOrCreateStripeCustomer(stripe, auth.uid, auth.token.email);
     const returnBase = resolveWebReturnBase(request.data?.returnUrl);
 
-    const session = await stripe.checkout.sessions.create({
+    // 1. Enregistrer la tentative AVANT de remettre le lien au client.
+    const attemptRef = admin.firestore().collection('checkoutAttempts').doc();
+    await attemptRef.set({
+      userId: auth.uid,
+      quoteId: quote.quoteId,
+      amountCents: amount,
+      status: 'pending',
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      sessionId: null,
+      paymentIntentId: null,
+    }, { merge: true });
+
+    let session;
+    try {
+      session = await stripe.checkout.sessions.create({
       mode: 'payment',
       customer: customer.id,
       line_items: [
@@ -474,25 +489,22 @@ exports.createWebCheckoutSession = onCall({ secrets: [stripeSecretKey] }, async 
       success_url: `${returnBase}?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${returnBase}?checkout=cancel`,
     });
-
-    // Trace pour la compensation : si la course n'est jamais créée, le job
-    // planifié libère le paiement autorisé au bout de 30 minutes.
-    try {
-      const paymentIntentId = typeof session.payment_intent === 'string'
-        ? session.payment_intent
-        : session.payment_intent?.id;
-      await admin.firestore().collection('checkoutAttempts').doc(session.id).set({
-        userId: auth.uid,
-        quoteId: quote.quoteId,
-        sessionId: session.id,
-        paymentIntentId: paymentIntentId || null,
-        amountCents: amount,
-        status: 'pending',
-        createdAt: admin.firestore.FieldValue.serverTimestamp(),
-      }, { merge: true });
-    } catch (traceError) {
-      console.error('checkoutAttempts trace failed:', traceError);
+    } catch (error) {
+      await attemptRef.update({
+        status: 'aborted',
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }).catch(() => {});
+      throw error;
     }
+
+    // 2. Ratifier la tentative avec les ids fournis par Stripe.
+    await attemptRef.set({
+      sessionId: session.id,
+      paymentIntentId: typeof session.payment_intent === 'string'
+        ? session.payment_intent
+        : session.payment_intent?.id || null,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true });
 
     return {
       url: session.url,
@@ -523,7 +535,7 @@ exports.releaseOrphanCheckoutAttempts = onSchedule('every 10 minutes', async () 
   const cutoff = new Date(Date.now() - 30 * 60 * 1000);
   const snap = await db.collection('checkoutAttempts')
     .where('status', '==', 'pending')
-    .where('createdAt', '<', cutoff)
+    .where('updatedAt', '<', cutoff)
     .limit(100).get();
   if (snap.empty) return;
 
@@ -531,41 +543,84 @@ exports.releaseOrphanCheckoutAttempts = onSchedule('every 10 minutes', async () 
   for (const doc of snap.docs) {
     const attempt = doc.data();
     try {
-      if (!attempt.paymentIntentId) {
+      if (!attempt.sessionId) {
         await doc.ref.update({
-          status: 'expired_no_payment',
+          status: 'review',
+          lastError: 'missing_session_id',
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         });
         continue;
       }
-      const linked = await db.collection('rides')
-        .where('paymentIntentId', '==', attempt.paymentIntentId)
-        .limit(1).get();
-      if (!linked.empty) {
+
+      const linkedByPi = attempt.paymentIntentId
+        ? await db.collection('rides')
+            .where('paymentIntentId', '==', attempt.paymentIntentId)
+            .limit(1).get()
+        : null;
+      if (linkedByPi && !linkedByPi.empty) {
         await doc.ref.update({
           status: 'linked',
-          rideId: linked.docs[0].id,
+          rideId: linkedByPi.docs[0].id,
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         });
         continue;
       }
+
+      const linkedByQuote = attempt.quoteId
+        ? await db.collection('rides')
+            .where('quoteId', '==', attempt.quoteId)
+            .where('status', '!=', 'cancelled')
+            .limit(1).get()
+        : null;
+      if (linkedByQuote && !linkedByQuote.empty) {
+        await doc.ref.update({
+          status: 'linked',
+          rideId: linkedByQuote.docs[0].id,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        continue;
+      }
+
       const result = await releaseCheckout({
         db, stripe,
         sessionId: attempt.sessionId,
         userId: attempt.userId,
+        quoteId: attempt.quoteId || null,
       });
+
+      if (result.action === 'none') {
+        // État ambigu (processing, en attente...) : on ne libère pas,
+        // on remet pour revue et on réessaiera au prochain tour.
+        await doc.ref.update({
+          status: 'review',
+          lastError: result.status || 'nothing_to_release',
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        continue;
+      }
+
       await doc.ref.update({
         status: 'released',
         release: result,
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       });
     } catch (error) {
-      console.error('releaseOrphanCheckoutAttempts: failed', doc.id, error);
-      await doc.ref.update({
-        status: 'release_failed',
-        lastError: String(error?.message || error),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      }).catch(() => {});
+      const attempts = (attempt.attempts || 0) + 1;
+      const extra = { attempts, lastError: String(error?.message || error) };
+      if (attempts > 5) {
+        await doc.ref.update({
+          status: 'review',
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          ...extra,
+        }).catch(() => {});
+      } else {
+        // On garde en pending pour reprendre au prochain passage (10 min).
+        await doc.ref.update({
+          status: 'pending',
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          ...extra,
+        }).catch(() => {});
+      }
     }
   }
 });

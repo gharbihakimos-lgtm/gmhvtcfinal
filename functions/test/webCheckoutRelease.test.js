@@ -5,19 +5,25 @@ const { planRelease, releaseCheckout } = require('../webCheckoutRelease');
 const SESSION = 'cs_test_123';
 
 function mockDb(ride = null) {
+  const makeQuery = (wheres) => ({
+    where: (field, op, value) => makeQuery([...wheres, [field, op, value]]),
+    limit: () => ({
+      get: async () => {
+        const matches = ride != null && wheres.every(([field, op, value]) => {
+          if (field === 'status') return op === '!=' ? ride.status !== value : ride.status === value;
+          return ride[field] === value;
+        });
+        return {
+          empty: !matches,
+          docs: matches ? [{ id: 'ride_1', data: () => ride }] : [],
+        };
+      },
+    }),
+  });
   return {
     collection: (name) => {
       assert.strictEqual(name, 'rides');
-      return {
-        where: () => ({
-          limit: () => ({
-            get: async () => ({
-              empty: ride == null,
-              docs: ride ? [{ id: 'ride_1', data: () => ride }] : [],
-            }),
-          }),
-        }),
-      };
+      return makeQuery([]);
     },
   };
 }
@@ -32,10 +38,18 @@ function mockStripe(intent, metadata = { userId: 'u1' }) {
       },
     },
     paymentIntents: {
-      cancel: async () => { calls.cancel += 1; return { id: 'pi_1' }; },
+      cancel: async () => {
+        calls.cancel += 1;
+        if (intent && typeof intent === 'object') intent.status = 'cancelled';
+        return { id: 'pi_1' };
+      },
     },
     refunds: {
-      create: async () => { calls.refund += 1; return { id: 're_1' }; },
+      create: async () => {
+        calls.refund += 1;
+        if (intent && typeof intent === 'object') intent.status = 'refunded';
+        return { id: 're_1' };
+      },
     },
   };
 }
@@ -94,5 +108,26 @@ test('releaseCheckout refuse une session qui n’appartient pas à l’utilisate
     () => releaseCheckout({ ...base, stripe }),
     /another account/,
   );
+  assert.strictEqual(stripe.calls.cancel, 0);
+});
+
+test('releaseCheckout est idempotent : le second appel ne refait rien', async () => {
+  const stripe = mockStripe({ id: 'pi_1', status: 'requires_capture' });
+  const first = await releaseCheckout({ ...base, stripe });
+  assert.strictEqual(first.status, 'cancelled');
+  const second = await releaseCheckout({ ...base, stripe });
+  assert.strictEqual(second.action, 'none');
+  assert.strictEqual(stripe.calls.cancel, 1);
+  assert.strictEqual(stripe.calls.refund, 0);
+});
+
+test('releaseCheckout reconnaît une course liée par le devis', async () => {
+  const stripe = mockStripe({ id: 'pi_1', status: 'requires_capture' });
+  const result = await releaseCheckout({
+    ...base, stripe,
+    db: mockDb({ quoteId: 'q1', status: 'pending' }),
+    quoteId: 'q1',
+  });
+  assert.strictEqual(result.status, 'already_used');
   assert.strictEqual(stripe.calls.cancel, 0);
 });

@@ -23,7 +23,7 @@ function planRelease({ intentStatus, hasLinkedRide }) {
  * Libère un paiement de checkout dont aucune course ne référence le PI.
  * Ne touche jamais une session liée à une course existante.
  */
-async function releaseCheckout({ db, stripe, sessionId, userId }) {
+async function releaseCheckout({ db, stripe, sessionId, userId, quoteId = null }) {
   if (typeof sessionId !== 'string' || !sessionId.startsWith('cs_')) {
     throw new HttpsError('invalid-argument', 'A valid Checkout sessionId is required.');
   }
@@ -50,6 +50,15 @@ async function releaseCheckout({ db, stripe, sessionId, userId }) {
     .limit(1).get();
   if (!byIntent.empty) {
     return { status: 'already_used', rideId: byIntent.docs[0].id, action: 'none' };
+  }
+  if (quoteId) {
+    const byQuote = await db.collection('rides')
+      .where('quoteId', '==', quoteId)
+      .where('status', '!=', 'cancelled')
+      .limit(1).get();
+    if (!byQuote.empty) {
+      return { status: 'already_used', rideId: byQuote.docs[0].id, action: 'none' };
+    }
   }
 
   let intentStatus = intent?.status ?? null;
