@@ -404,28 +404,23 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
       double lat = position.latitude;
       double lng = position.longitude;
-      String addressName = "Position actuelle";
-      if (mounted && _pickup == null) {
-        setState(() {
-          _pickup = Place(
-              displayName: addressName,
-              address: addressName,
-              lat: lat,
-              lng: lng);
-        });
-        if (_mapReady) _mapController.move(LatLng(lat, lng), 15.0);
-      }
-      final reverseGeocoded = await GeocodingService.reverseGeocode(lat, lng);
-      if (mounted &&
-          reverseGeocoded != null &&
-          _pickup?.lat == lat &&
-          _pickup?.lng == lng) {
-        setState(() => _pickup = Place(
-            displayName: reverseGeocoded,
-            address: reverseGeocoded,
-            lat: lat,
-            lng: lng));
-      }
+      final addressName = "Position actuelle";
+            setState(() {
+              _pickup = Place(
+                  displayName: addressName,
+                  address: addressName,
+                  lat: lat,
+                  lng: lng);
+            });
+            if (_mapReady) _mapController.move(LatLng(lat, lng), 15.0);
+            final reverseGeocoded = await GeocodingService.reverseGeocode(lat, lng);
+            if (mounted && reverseGeocoded != null) {
+              setState(() => _pickup = Place(
+                  displayName: reverseGeocoded,
+                  address: reverseGeocoded,
+                  lat: lat,
+                  lng: lng));
+            }
     } catch (error) {
       debugPrint('Position actuelle indisponible : $error');
     }
