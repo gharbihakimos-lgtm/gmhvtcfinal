@@ -60,7 +60,7 @@ class StorageService {
         'bucket-not-found' || 'project-not-found' =>
           'Le bucket Firebase Storage du projet est introuvable.',
         'unknown' =>
-          'Firebase Storage a refusé ou interrompu l’envoi. Vérifiez que le forfait Blaze est actif, que le bucket est accessible et que les règles Storage autorisent drivers/<uid>/documents/.',
+          'Échec de connexion au stockage. Vérifiez Internet, l’accès au bucket gmh-vtc-498613.firebasestorage.app et les règles Storage. Détail Firebase : ${error.message ?? "non fourni"}',
         _ => error.message ?? 'Erreur Firebase Storage non détaillée.',
       };
       throw Exception('Erreur Storage (${error.code}) : $guidance');

@@ -37,7 +37,7 @@ service firebase.storage {
         && request.auth.uid == driverId
         && firestore.exists(profilePath)
         && firestore.get(profilePath).data.get('status', 'pending_approval')
-          == 'pending_approval';
+          in ['pending_approval', 'pending'];
     }
 
     function validDriverDocumentUpload() {
