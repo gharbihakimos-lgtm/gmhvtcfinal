@@ -37,6 +37,7 @@ firebase-admin*.json
 *.log
 firebase-debug.log*
 firestore-debug.log
+.firebase/*.cache
 coverage/
 .coverage/
 captures/
