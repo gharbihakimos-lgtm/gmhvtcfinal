@@ -661,14 +661,30 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   Future<void> _requestRide() async {
     final currentUser = FirebaseAuth.instance.currentUser;
     if (currentUser == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-            content: Text(
-                'Votre session a expiré. Reconnectez-vous pour commander.')),
-      );
-      return;
-    }
-    if (_pickup == null || _destination == null || _routeInfo == null) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Votre session a expiré. Reconnectez-vous pour commander.'),
+            ),
+          );
+          return;
+        }
+        if (_pickup == null) {
+          // Au moment de la commande, on utilise automatiquement la position
+          // courante (le tap sur le bouton est un geste utilisateur, donc la
+          // permission navigateur peut être demandée).
+          await _getCurrentLocation();
+          if (_pickup == null) {
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                    'Impossible de récupérer ta position active. Autorise la localisation dans le navigateur, puis réessaie.'),
+              ),
+            );
+            return;
+          }
+        }
+        if (_destination == null || _routeInfo == null) return;
     if (_selectedVehicle.id == 'group' && _paymentMethod != 'Espèces') {
       setState(() => _paymentMethod = 'Espèces');
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(

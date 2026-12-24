@@ -391,9 +391,15 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
           if (doc.exists && mounted) {
             final data = doc.data() as Map<String, dynamic>;
             final newStatus = data['status'] ?? 'pending_approval';
-            final categories = List<String>.from(
-              data['vehicleCategories'] ?? const <String>[],
-            );
+            var categories = List<String>.from(
+                          data['vehicleCategories'] ?? const <String>[],
+                        );
+                        if (categories.isEmpty) {
+                          final vehicle = data['vehicle'];
+                          if (vehicle is String && vehicle.trim().isNotEmpty) {
+                            categories.add(vehicle);
+                          }
+                        }
 
             setState(() {
               _driverVehicleCategories = categories;
@@ -497,9 +503,15 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
         if (doc.exists) {
           final data = doc.data() as Map<String, dynamic>;
           _driverVehicleType = data['vehicle'] ?? 'Berline';
-          _driverVehicleCategories = List<String>.from(
-            data['vehicleCategories'] ?? const <String>[],
-          );
+                    _driverVehicleCategories = List<String>.from(
+                      data['vehicleCategories'] ?? const <String>[],
+                    );
+                    if (_driverVehicleCategories.isEmpty) {
+                      final vehicle = data['vehicle'];
+                      if (vehicle is String && vehicle.trim().isNotEmpty) {
+                        _driverVehicleCategories.add(vehicle);
+                      }
+                    }
         }
       } catch (e) {
         debugPrint('Failed to get driver vehicle: $e');
@@ -507,16 +519,30 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
 
       // Going online
       final hasPerms = await LocationService().checkAndRequestPermissions();
-      if (!hasPerms) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text("Permissions GPS requises pour passer en ligne."),
-            ),
-          );
-        }
-        return;
-      }
+            if (!hasPerms) {
+              if (kIsWeb) {
+                // Sur web, la permission navigateur peut être refusée/manquée :
+                // le chauffeur doit tout de même pouvoir recevoir des propositions.
+                // La position GPS restera "en attente" tant que ce n'est pas autorisé.
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                          'GPS indisponible : vous recevrez les propositions sans position GPS. Autorisez la localisation si possible.'),
+                    ),
+                  );
+                }
+              } else {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text("Permissions GPS requises pour passer en ligne."),
+                    ),
+                  );
+                }
+                return;
+              }
+            }
 
       try {
         _onlinePosition = null;

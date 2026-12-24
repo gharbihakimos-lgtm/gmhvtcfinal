@@ -107,6 +107,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       'workingZone': zones,
       'seniority': _seniorityController.text.trim(),
       'vehicle': _selectedVehicle,
+      'vehicleCategories': [_selectedVehicle],
       'bannerPreset': _selectedBanner,
     };
 
