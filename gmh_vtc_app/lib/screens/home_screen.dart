@@ -35,7 +35,7 @@ import 'history_screen.dart';
 import 'payment_methods_screen.dart';
 import 'referral_screen.dart';
 import 'legal_screen.dart';
-import 'support_screen.dart';
+import 'help_screen.dart';
 import '../widgets/schedule_bottom_sheet.dart';
 import '../services/client_notification_service.dart';
 import '../services/push_notification_service.dart';
@@ -123,6 +123,54 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   double _promoDiscount = 0.0;
   final TextEditingController _promoController = TextEditingController();
 
+  static const _quickDestinations = <(String, IconData, Place)>[
+    (
+      'Gare',
+      Icons.train_rounded,
+      Place(
+          displayName: 'Gare de Rennes',
+          address: 'Place de la Gare, 35000 Rennes',
+          lat: 48.1033846,
+          lng: -1.6724291)
+    ),
+    (
+      'Centre-ville',
+      Icons.location_city_rounded,
+      Place(
+          displayName: 'Centre-ville de Rennes',
+          address: 'Place de la Mairie, 35000 Rennes',
+          lat: 48.1113630,
+          lng: -1.6794252)
+    ),
+    (
+      'Aéroport',
+      Icons.flight_rounded,
+      Place(
+          displayName: 'Aéroport Rennes Bretagne',
+          address: 'Rue de la Buhotière, Saint-Jacques-de-la-Lande',
+          lat: 48.0689094,
+          lng: -1.7301868)
+    ),
+    (
+      'Parc Expo',
+      Icons.event_rounded,
+      Place(
+          displayName: 'Parc Expo Rennes',
+          address: 'Rue Jules Vallès, Saint-Jacques-de-la-Lande',
+          lat: 48.0603630,
+          lng: -1.7311410)
+    ),
+  ];
+
+  Future<void> _selectQuickDestination(Place place) async {
+    setState(() {
+      _destination = place;
+      _routeInfo = null;
+      _rideState = RideState.initial;
+    });
+    await _calculateRoute();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -183,7 +231,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Paiement annulé. Votre course n\'a pas été commandée.'),
+            content:
+                Text('Paiement annulé. Votre course n\'a pas été commandée.'),
             backgroundColor: Colors.orange,
           ),
         );
@@ -194,22 +243,27 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     if (checkoutStatus != 'success') return;
     final sessionId = params['session_id'];
     final draftRaw = prefs.getString(_webCheckoutDraftKey);
-    if (sessionId == null || sessionId.isEmpty || draftRaw == null || user == null) {
+    if (sessionId == null ||
+        sessionId.isEmpty ||
+        draftRaw == null ||
+        user == null) {
       return;
     }
 
     await prefs.remove(_webCheckoutDraftKey);
 
     try {
-      final verifyRes = await FirebaseFunctions.instanceFor(region: 'europe-west1')
-          .httpsCallable('verifyWebCheckoutSession')
-          .call({'sessionId': sessionId});
+      final verifyRes =
+          await FirebaseFunctions.instanceFor(region: 'europe-west1')
+              .httpsCallable('verifyWebCheckoutSession')
+              .call({'sessionId': sessionId});
       final data = Map<String, dynamic>.from(verifyRes.data as Map);
       if (data['verified'] != true) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('Le paiement n\'a pas encore été validé par Stripe.'),
+              content:
+                  Text('Le paiement n\'a pas encore été validé par Stripe.'),
               backgroundColor: Colors.redAccent,
             ),
           );
@@ -261,14 +315,16 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         'otpCode': otpCode,
       };
 
-      final docRef = await FirebaseFirestore.instance.collection('rides').add(rideData);
+      final docRef =
+          await FirebaseFirestore.instance.collection('rides').add(rideData);
       final promoId = draft['promoId'] as String?;
       if (promoId != null && promoId.isNotEmpty) {
         try {
           await PromoService().usePromoCode(promoId);
         } catch (_) {
           await docRef.update({'status': 'cancelled', 'cancelledBy': 'system'});
-          throw StateError('Ce code promo a déjà été utilisé ou vient d’expirer.');
+          throw StateError(
+              'Ce code promo a déjà été utilisé ou vient d’expirer.');
         }
       }
 
@@ -279,7 +335,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         _listenToRideStatus(docRef.id);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Paiement validé ! Recherche d\'un chauffeur en cours...'),
+            content:
+                Text('Paiement validé ! Recherche d\'un chauffeur en cours...'),
             backgroundColor: Colors.green,
           ),
         );
@@ -325,38 +382,52 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   }
 
   Future<void> _getCurrentLocation() async {
-    bool serviceEnabled;
-    LocationPermission permission;
+    try {
+      bool serviceEnabled;
+      LocationPermission permission;
 
-    serviceEnabled = await Geolocator.isLocationServiceEnabled();
-    if (!serviceEnabled) return;
+      serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) return;
 
-    permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
-      if (permission == LocationPermission.denied) return;
-    }
+      permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+        if (permission == LocationPermission.denied) return;
+      }
 
-    if (permission == LocationPermission.deniedForever) return;
+      if (permission == LocationPermission.deniedForever) return;
 
-    Position position = await Geolocator.getCurrentPosition(
-      locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
-    );
+      Position position = await Geolocator.getCurrentPosition(
+        locationSettings:
+            const LocationSettings(accuracy: LocationAccuracy.high),
+      );
 
-    double lat = position.latitude;
-    double lng = position.longitude;
-    String addressName = "Position actuelle";
-    final reverseGeocoded = await GeocodingService.reverseGeocode(lat, lng);
-    if (reverseGeocoded != null) {
-      addressName = reverseGeocoded;
-    }
-
-    if (mounted) {
-      setState(() {
-        _pickup = Place(
-            displayName: addressName, address: addressName, lat: lat, lng: lng);
-      });
-      if (_mapReady) _mapController.move(LatLng(lat, lng), 15.0);
+      double lat = position.latitude;
+      double lng = position.longitude;
+      String addressName = "Position actuelle";
+      if (mounted && _pickup == null) {
+        setState(() {
+          _pickup = Place(
+              displayName: addressName,
+              address: addressName,
+              lat: lat,
+              lng: lng);
+        });
+        if (_mapReady) _mapController.move(LatLng(lat, lng), 15.0);
+      }
+      final reverseGeocoded = await GeocodingService.reverseGeocode(lat, lng);
+      if (mounted &&
+          reverseGeocoded != null &&
+          _pickup?.lat == lat &&
+          _pickup?.lng == lng) {
+        setState(() => _pickup = Place(
+            displayName: reverseGeocoded,
+            address: reverseGeocoded,
+            lat: lat,
+            lng: lng));
+      }
+    } catch (error) {
+      debugPrint('Position actuelle indisponible : $error');
     }
   }
 
@@ -484,7 +555,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         _rideState = RideState.initial;
       });
 
-      _calculateRoute();
+      await _calculateRoute();
     }
   }
 
@@ -514,7 +585,13 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   }
 
   Future<void> _calculateRoute() async {
-    if (_pickup == null || _destination == null) return;
+    if (!mounted || _destination == null) return;
+    if (_pickup == null) {
+      // Keep the selected destination visible while the client supplies a
+      // departure address when browser location is unavailable.
+      setState(() => _rideState = RideState.initial);
+      return;
+    }
 
     // Calcul de l’itinéraire
     showDialog(
@@ -532,6 +609,17 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       final route = await RoutingService.getRouteWithWaypoints(points);
       if (mounted) {
         Navigator.pop(context); // close dialog
+        if (route == null || route.points.length < 2) {
+          setState(() {
+            _routeInfo = null;
+            _rideState = RideState.initial;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text(
+                'Impossible de calculer le trajet. Vérifiez les adresses et réessayez.'),
+          ));
+          return;
+        }
         setState(() {
           _routeInfo = route;
           _resetPromo();
@@ -584,8 +672,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     if (_selectedVehicle.id == 'group' && _paymentMethod != 'Espèces') {
       setState(() => _paymentMethod = 'Espèces');
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text(
-            'Les courses Groupe sont disponibles uniquement en espèces.'),
+        content:
+            Text('Les courses Groupe sont disponibles uniquement en espèces.'),
       ));
       return;
     }
@@ -713,9 +801,10 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
             final returnBase =
                 '${Uri.base.origin}${Uri.base.path.endsWith('/') ? Uri.base.path : '${Uri.base.path}/'}';
-            final res = await FirebaseFunctions.instanceFor(region: 'europe-west1')
-                .httpsCallable('createWebCheckoutSession')
-                .call({
+            final res =
+                await FirebaseFunctions.instanceFor(region: 'europe-west1')
+                    .httpsCallable('createWebCheckoutSession')
+                    .call({
               'quoteId': _quote!.quoteId,
               'returnUrl': returnBase,
             });
@@ -2027,12 +2116,12 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                             builder: (_) => const ReferralScreen()))),
                 const Divider(height: 30),
                 _buildDrawerItem(
-                    Icons.support_agent,
-                    'Support & Réclamations',
+                    Icons.help_outline,
+                    'Aide et assistance',
                     () => Navigator.push(
                         context,
                         MaterialPageRoute(
-                            builder: (_) => const SupportScreen()))),
+                            builder: (_) => const HelpScreen()))),
                 _buildDrawerItem(
                     Icons.gavel_rounded,
                     'Mentions Légales',
@@ -2272,7 +2361,28 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (_rideState == RideState.initial) ...[
+                if (_rideState == RideState.initial && _destination != null) ...[
+                  Text('Destination sélectionnée', style: TextStyle(
+                    fontSize: 20, fontWeight: FontWeight.bold, color: context.textPrimary)),
+                  const SizedBox(height: 8),
+                  Text(_destination!.displayName, style: TextStyle(color: context.textSecondary)),
+                  const SizedBox(height: 12),
+                  if (_pickup == null)
+                    ElevatedButton.icon(
+                      onPressed: () => _editRideAddress(isDestination: false),
+                      icon: const Icon(Icons.trip_origin),
+                      label: const Text('Choisir mon départ'),
+                    )
+                  else ...[
+                    Text('Départ : ${_pickup!.displayName}', style: TextStyle(color: context.textSecondary)),
+                    ElevatedButton.icon(
+                      onPressed: _calculateRoute,
+                      icon: const Icon(Icons.route),
+                      label: const Text('Calculer le trajet'),
+                    ),
+                  ],
+                  TextButton(onPressed: () => _editRideAddress(isDestination: true), child: const Text('Modifier la destination')),
+                ] else if (_rideState == RideState.initial) ...[
                   Text('Où allez-vous ?',
                       style: TextStyle(
                           fontSize: 24,
@@ -2315,6 +2425,25 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 12),
+                  for (var index = 0;
+                      index < _quickDestinations.length;
+                      index += 2) ...[
+                    Row(children: [
+                      for (var offset = 0; offset < 2; offset++) ...[
+                        if (offset > 0) const SizedBox(width: 12),
+                        Expanded(
+                            child: _buildShortcutButton(
+                          icon: _quickDestinations[index + offset].$2,
+                          title: _quickDestinations[index + offset].$1,
+                          color: context.primary,
+                          onTap: () => _selectQuickDestination(
+                              _quickDestinations[index + offset].$3),
+                        )),
+                      ],
+                    ]),
+                    const SizedBox(height: 10),
+                  ],
                 ] else if (_rideState == RideState.route_calculated) ...[
                   Container(
                     margin: const EdgeInsets.only(bottom: 16),

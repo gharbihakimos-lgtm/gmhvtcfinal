@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'legal_screen.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../theme/app_theme.dart';
@@ -50,7 +51,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               });
               return AlertDialog(
                 backgroundColor: context.surface,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.radiusLg)),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(AppTheme.radiusLg)),
                 content: const SizedBox(
                   height: 100,
                   child: Center(child: CircularProgressIndicator()),
@@ -60,12 +62,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
             return AlertDialog(
               backgroundColor: context.surface,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.radiusLg)),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(AppTheme.radiusLg)),
               title: Row(
                 children: [
                   const Icon(Icons.security, color: Colors.redAccent),
                   const SizedBox(width: 8),
-                  Text('Contacts d\'urgence', style: TextStyle(color: context.textPrimary, fontWeight: FontWeight.bold, fontSize: 18)),
+                  Text('Contacts d\'urgence',
+                      style: TextStyle(
+                          color: context.textPrimary,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 18)),
                 ],
               ),
               content: SizedBox(
@@ -76,11 +83,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     children: [
                       Text(
                         'Configurez jusqu\'à 2 contacts de confiance. En cas de SOS, un SMS avec votre position en direct pourra leur être envoyé.',
-                        style: TextStyle(color: context.textSecondary, fontSize: 12),
+                        style: TextStyle(
+                            color: context.textSecondary, fontSize: 12),
                       ),
                       const SizedBox(height: 16),
                       // Contact 1
-                      Text('Contact de confiance 1', style: TextStyle(color: context.textPrimary, fontWeight: FontWeight.bold, fontSize: 13)),
+                      Text('Contact de confiance 1',
+                          style: TextStyle(
+                              color: context.textPrimary,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13)),
                       const SizedBox(height: 8),
                       TextField(
                         controller: nameCtrl1,
@@ -88,8 +100,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         decoration: InputDecoration(
                           labelText: 'Nom',
                           labelStyle: TextStyle(color: context.textSecondary),
-                          prefixIcon: Icon(Icons.person, color: context.primary),
-                          focusedBorder: UnderlineInputBorder(borderSide: BorderSide(color: context.primary)),
+                          prefixIcon:
+                              Icon(Icons.person, color: context.primary),
+                          focusedBorder: UnderlineInputBorder(
+                              borderSide: BorderSide(color: context.primary)),
                         ),
                       ),
                       TextField(
@@ -100,12 +114,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           labelText: 'Téléphone (ex: +336...)',
                           labelStyle: TextStyle(color: context.textSecondary),
                           prefixIcon: Icon(Icons.phone, color: context.primary),
-                          focusedBorder: UnderlineInputBorder(borderSide: BorderSide(color: context.primary)),
+                          focusedBorder: UnderlineInputBorder(
+                              borderSide: BorderSide(color: context.primary)),
                         ),
                       ),
                       const SizedBox(height: 24),
                       // Contact 2
-                      Text('Contact de confiance 2', style: TextStyle(color: context.textPrimary, fontWeight: FontWeight.bold, fontSize: 13)),
+                      Text('Contact de confiance 2',
+                          style: TextStyle(
+                              color: context.textPrimary,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13)),
                       const SizedBox(height: 8),
                       TextField(
                         controller: nameCtrl2,
@@ -113,8 +132,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         decoration: InputDecoration(
                           labelText: 'Nom',
                           labelStyle: TextStyle(color: context.textSecondary),
-                          prefixIcon: Icon(Icons.person, color: context.primary),
-                          focusedBorder: UnderlineInputBorder(borderSide: BorderSide(color: context.primary)),
+                          prefixIcon:
+                              Icon(Icons.person, color: context.primary),
+                          focusedBorder: UnderlineInputBorder(
+                              borderSide: BorderSide(color: context.primary)),
                         ),
                       ),
                       TextField(
@@ -125,7 +146,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           labelText: 'Téléphone (ex: +336...)',
                           labelStyle: TextStyle(color: context.textSecondary),
                           prefixIcon: Icon(Icons.phone, color: context.primary),
-                          focusedBorder: UnderlineInputBorder(borderSide: BorderSide(color: context.primary)),
+                          focusedBorder: UnderlineInputBorder(
+                              borderSide: BorderSide(color: context.primary)),
                         ),
                       ),
                     ],
@@ -135,38 +157,48 @@ class _SettingsScreenState extends State<SettingsScreen> {
               actions: [
                 TextButton(
                   onPressed: () => Navigator.pop(dialogCtx),
-                  child: Text('Annuler', style: TextStyle(color: context.textSecondary, fontWeight: FontWeight.bold)),
+                  child: Text('Annuler',
+                      style: TextStyle(
+                          color: context.textSecondary,
+                          fontWeight: FontWeight.bold)),
                 ),
                 ElevatedButton(
-                  style: ElevatedButton.styleFrom(backgroundColor: context.primary),
+                  style: ElevatedButton.styleFrom(
+                      backgroundColor: context.primary),
                   onPressed: () async {
                     final contacts = <Map<String, String>>[];
-                    if (nameCtrl1.text.trim().isNotEmpty && phoneCtrl1.text.trim().isNotEmpty) {
+                    if (nameCtrl1.text.trim().isNotEmpty &&
+                        phoneCtrl1.text.trim().isNotEmpty) {
                       contacts.add({
                         'name': nameCtrl1.text.trim(),
                         'phone': phoneCtrl1.text.trim(),
                       });
                     }
-                    if (nameCtrl2.text.trim().isNotEmpty && phoneCtrl2.text.trim().isNotEmpty) {
+                    if (nameCtrl2.text.trim().isNotEmpty &&
+                        phoneCtrl2.text.trim().isNotEmpty) {
                       contacts.add({
                         'name': nameCtrl2.text.trim(),
                         'phone': phoneCtrl2.text.trim(),
                       });
                     }
-                    
-                    await DatabaseService().saveEmergencyContacts(uid, contacts);
-                    
+
+                    await DatabaseService()
+                        .saveEmergencyContacts(uid, contacts);
+
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
-                          content: Text('Contacts d\'urgence enregistrés avec succès'),
+                          content: Text(
+                              'Contacts d\'urgence enregistrés avec succès'),
                           backgroundColor: Colors.green,
                         ),
                       );
                       Navigator.pop(dialogCtx);
                     }
                   },
-                  child: const Text('Enregistrer', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                  child: const Text('Enregistrer',
+                      style: TextStyle(
+                          color: Colors.white, fontWeight: FontWeight.bold)),
                 ),
               ],
             );
@@ -187,7 +219,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         title: Row(
           children: [
-            const Icon(Icons.warning_amber_rounded, color: Colors.redAccent, size: 28),
+            const Icon(Icons.warning_amber_rounded,
+                color: Colors.redAccent, size: 28),
             const SizedBox(width: 10),
             Text(
               'Suppression de compte',
@@ -208,7 +241,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onPressed: () => Navigator.pop(context),
             child: Text(
               'Annuler',
-              style: TextStyle(color: context.textSecondary, fontWeight: FontWeight.w600),
+              style: TextStyle(
+                  color: context.textSecondary, fontWeight: FontWeight.w600),
             ),
           ),
           ElevatedButton(
@@ -238,13 +272,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
               } catch (e) {
                 messenger.showSnackBar(
                   const SnackBar(
-                    content: Text('Erreur : Re-connexion requise avant suppression.'),
+                    content: Text(
+                        'Erreur : Re-connexion requise avant suppression.'),
                     backgroundColor: Colors.redAccent,
                   ),
                 );
               }
             },
-            child: const Text('Supprimer définitivement', style: TextStyle(fontWeight: FontWeight.bold)),
+            child: const Text('Supprimer définitivement',
+                style: TextStyle(fontWeight: FontWeight.bold)),
           ),
         ],
       ),
@@ -256,10 +292,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: context.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.radiusLg)),
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppTheme.radiusLg)),
         title: Text(
           'Contacter le support',
-          style: TextStyle(color: context.textPrimary, fontWeight: FontWeight.bold),
+          style: TextStyle(
+              color: context.textPrimary, fontWeight: FontWeight.bold),
         ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -273,18 +311,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: Icon(Icons.email_outlined, color: context.primary),
-              title: Text('Email support', style: TextStyle(color: context.textPrimary, fontSize: 14)),
-              subtitle: Text('contact@gmhmotors.fr', style: TextStyle(color: context.textSecondary, fontSize: 12)),
+              title: Text('Email support',
+                  style: TextStyle(color: context.textPrimary, fontSize: 14)),
+              subtitle: Text('contact@gmhvtc.fr',
+                  style: TextStyle(color: context.textSecondary, fontSize: 12)),
               onTap: () async {
                 final uri = Uri(
                   scheme: 'mailto',
-                  path: 'contact@gmhmotors.fr',
+                  path: 'contact@gmhvtc.fr',
                   queryParameters: {'subject': 'Support Client GMH VTC'},
                 );
-                final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+                final launched =
+                    await launchUrl(uri, mode: LaunchMode.externalApplication);
                 if (!launched && context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Impossible d\'ouvrir votre messagerie.')),
+                    const SnackBar(
+                        content:
+                            Text('Impossible d\'ouvrir votre messagerie.')),
                   );
                 }
               },
@@ -292,14 +335,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: Icon(Icons.phone_outlined, color: context.primary),
-              title: Text('Téléphone support', style: TextStyle(color: context.textPrimary, fontSize: 14)),
-              subtitle: Text('+33 7 65 25 55 75', style: TextStyle(color: context.textSecondary, fontSize: 12)),
+              title: Text('Téléphone support',
+                  style: TextStyle(color: context.textPrimary, fontSize: 14)),
+              subtitle: Text('+33 7 65 25 55 75',
+                  style: TextStyle(color: context.textSecondary, fontSize: 12)),
               onTap: () async {
                 final uri = Uri(scheme: 'tel', path: '+33765255575');
-                final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+                final launched =
+                    await launchUrl(uri, mode: LaunchMode.externalApplication);
                 if (!launched && context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Impossible de lancer l\'appel.')),
+                    const SnackBar(
+                        content: Text('Impossible de lancer l\'appel.')),
                   );
                 }
               },
@@ -309,7 +356,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: Text('Fermer', style: TextStyle(color: context.primary, fontWeight: FontWeight.bold)),
+            child: Text('Fermer',
+                style: TextStyle(
+                    color: context.primary, fontWeight: FontWeight.bold)),
           )
         ],
       ),
@@ -317,34 +366,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   void _showCGUDialog() {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: context.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.radiusLg)),
-        title: Text(
-          'Mentions Légales & CGU',
-          style: TextStyle(color: context.textPrimary, fontWeight: FontWeight.bold),
-        ),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: SingleChildScrollView(
-            child: Text(
-              '1. Introduction\nEn utilisant l\'application GMH VTC, vous acceptez sans réserve les présentes conditions générales d\'utilisation.\n\n'
-              '2. Services Proposés\nGMH VTC met en relation des clients et des chauffeurs de VTC professionnels indépendants pour des trajets instantanés ou planifiés.\n\n'
-              '3. Données Personnelles\nToutes vos données personnelles sont cryptées et hébergées de manière sécurisée conformément aux normes européennes RGPD.',
-              style: TextStyle(color: context.textSecondary, fontSize: 13, height: 1.5),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text('Fermer', style: TextStyle(color: context.primary, fontWeight: FontWeight.bold)),
-          )
-        ],
-      ),
-    );
+    Navigator.push(
+        context, MaterialPageRoute(builder: (_) => const LegalScreen()));
   }
 
   @override
@@ -384,21 +407,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     return ListTile(
                       leading: Icon(
                         isDark ? Icons.dark_mode : Icons.light_mode,
-                        color: isDark ? Colors.purpleAccent : Colors.orangeAccent,
+                        color:
+                            isDark ? Colors.purpleAccent : Colors.orangeAccent,
                       ),
                       title: Text(
                         'Mode Sombre',
-                        style: TextStyle(color: context.textPrimary, fontWeight: FontWeight.bold),
+                        style: TextStyle(
+                            color: context.textPrimary,
+                            fontWeight: FontWeight.bold),
                       ),
                       subtitle: Text(
                         isDark ? 'Activé' : 'Désactivé',
-                        style: TextStyle(color: context.textSecondary, fontSize: 12),
+                        style: TextStyle(
+                            color: context.textSecondary, fontSize: 12),
                       ),
                       trailing: Switch.adaptive(
                         value: isDark,
                         activeThumbColor: context.primary,
                         onChanged: (val) {
-                          themeNotifier.value = val ? ThemeMode.dark : ThemeMode.light;
+                          themeNotifier.value =
+                              val ? ThemeMode.dark : ThemeMode.light;
                         },
                       ),
                     );
@@ -581,7 +609,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
       title: Text(
         title,
-        style: TextStyle(color: context.textPrimary, fontWeight: FontWeight.bold, fontSize: 14),
+        style: TextStyle(
+            color: context.textPrimary,
+            fontWeight: FontWeight.bold,
+            fontSize: 14),
       ),
       subtitle: Text(
         subtitle,
@@ -620,7 +651,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           fontSize: 14,
         ),
       ),
-      trailing: Icon(Icons.chevron_right, color: context.textSecondary, size: 18),
+      trailing:
+          Icon(Icons.chevron_right, color: context.textSecondary, size: 18),
     );
   }
 }

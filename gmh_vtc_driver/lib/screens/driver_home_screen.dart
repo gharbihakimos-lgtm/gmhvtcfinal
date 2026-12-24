@@ -30,6 +30,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:simple_pip_mode/simple_pip.dart';
 import 'package:simple_pip_mode/pip_widget.dart';
 import 'legal_screen.dart';
+import 'driver_help_screen.dart';
 import '../services/routing_service.dart';
 import '../services/ride_alert_service.dart';
 // Removed HUD screen import
@@ -2040,6 +2041,14 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
                   () => Navigator.push(
                     context,
                     MaterialPageRoute(builder: (_) => const ProfileScreen()),
+                  ),
+                ),
+                _buildDrawerItem(
+                  Icons.help_outline,
+                  'Aide et assistance',
+                  () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const DriverHelpScreen()),
                   ),
                 ),
                 const Divider(height: 30),

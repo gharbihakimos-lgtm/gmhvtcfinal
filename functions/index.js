@@ -8,8 +8,14 @@ const { releaseCheckout } = require("./webCheckoutRelease");
 const admin = require("firebase-admin");
 const nodemailer = require("nodemailer");
 const stripeSecretKey = defineSecret("STRIPE_SECRET_KEY");
-const brevoSmtpUser = defineSecret("BREVO_SMTP_USER");
-const brevoSmtpPassword = defineSecret("BREVO_SMTP_PASSWORD");
+const contactEmail = 'contact@gmhvtc.fr';
+const hostingerEmailPassword = defineSecret("HOSTINGER_EMAIL_PASSWORD");
+const createContactMailer = () => nodemailer.createTransport({
+  host: 'smtp.hostinger.com',
+  port: 465,
+  secure: true,
+  auth: { user: contactEmail, pass: hostingerEmailPassword.value() },
+});
 const getStripe = () => require("stripe")(stripeSecretKey.value());
 
 async function getOrCreateStripeCustomer(stripe, uid, email) {
@@ -775,7 +781,7 @@ const escapeHtml = (value) =>
 
 exports.sendWelcomeEmail = onDocumentCreated({
     document: "users/{userId}",
-    secrets: [brevoSmtpUser, brevoSmtpPassword],
+    secrets: [hostingerEmailPassword],
 }, async (event) => {
     const snapshot = event.data;
     if (!snapshot) {
@@ -795,7 +801,8 @@ exports.sendWelcomeEmail = onDocumentCreated({
     }
 
     const mailOptions = {
-        from: '"GMH VTC" <contact@gmhmotors.fr>',
+        from: { name: 'GMH VTC', address: contactEmail },
+        replyTo: contactEmail,
         to: email,
         subject: `Bienvenue chez GMH VTC, ${rawName || "Client"} ! 🎉`,
         html: `
@@ -815,15 +822,7 @@ exports.sendWelcomeEmail = onDocumentCreated({
     };
 
     try {
-        const transporter = nodemailer.createTransport({
-            host: 'smtp-relay.brevo.com',
-            port: 587,
-            secure: false,
-            auth: {
-                user: brevoSmtpUser.value(),
-                pass: brevoSmtpPassword.value(),
-            },
-        });
+        const transporter = createContactMailer();
         await transporter.sendMail(mailOptions);
         console.log("Welcome email sent to:", email);
     } catch (error) {
@@ -846,13 +845,11 @@ async function notifyAdminsOfRegistration(event, accountType) {
     timestamp: admin.firestore.FieldValue.serverTimestamp(),
   }, { merge: true });
   try {
-    const transporter = nodemailer.createTransport({
-      host: 'smtp-relay.brevo.com', port: 587, secure: false,
-      auth: { user: brevoSmtpUser.value(), pass: brevoSmtpPassword.value() },
-    });
+    const transporter = createContactMailer();
     await transporter.sendMail({
-      from: '"GMH VTC" <contact@gmhmotors.fr>',
-      to: 'contact@gmhmotors.fr',
+      from: { name: 'GMH VTC', address: contactEmail },
+      to: contactEmail,
+      replyTo: contactEmail,
       subject: title,
       text: `${message}\nID du compte : ${snap.id}`,
     });
@@ -862,17 +859,155 @@ async function notifyAdminsOfRegistration(event, accountType) {
 }
 
 exports.notifyAdminNewDriver = onDocumentCreated({
-  document: 'drivers/{driverId}', secrets: [brevoSmtpUser, brevoSmtpPassword],
+  document: 'drivers/{driverId}', secrets: [hostingerEmailPassword],
 }, (event) => notifyAdminsOfRegistration(event, 'driver'));
 
 exports.notifyAdminNewClient = onDocumentCreated({
-  document: 'users/{userId}', secrets: [brevoSmtpUser, brevoSmtpPassword],
+  document: 'users/{userId}', secrets: [hostingerEmailPassword],
 }, async (event) => {
   if (!event.data) return;
   const driver = await admin.firestore().collection('drivers').doc(event.params.userId).get();
   if (driver.exists) return;
   return notifyAdminsOfRegistration(event, 'client');
 });
+
+async function getSupportContact(userId, role) {
+  if (typeof userId !== 'string' || !userId || userId.includes('/')) return {};
+  const [authResult, profileResult] = await Promise.allSettled([
+    admin.auth().getUser(userId),
+    admin.firestore().collection(role === 'Chauffeur' ? 'drivers' : 'users').doc(userId).get(),
+  ]);
+  const authUser = authResult.status === 'fulfilled' ? authResult.value : null;
+  const profile = profileResult.status === 'fulfilled' ? profileResult.value.data() || {} : {};
+  const name = [profile.firstName, profile.lastName].filter(Boolean).join(' ').trim()
+    || authUser?.displayName || profile.name || '';
+  const candidateEmail = String(authUser?.email || profile.email || '').trim();
+  const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidateEmail) ? candidateEmail : '';
+  return { name, email };
+}
+
+async function notifyContactOfSupportRequest(event, source, replyMessage) {
+  const snap = event.data;
+  if (!snap) return;
+  const data = snap.data() || {};
+  const role = (data.userType || data.userRole) === 'driver' ? 'Chauffeur' : 'Client';
+  const contact = await getSupportContact(data.userId, role);
+  const name = contact.name || data.userName || 'Non renseigné';
+  const email = contact.email || 'Non renseigné';
+  const subject = String(data.subject || data.category || 'Signalement de course')
+    .replace(/[\r\n]+/g, ' ').slice(0, 150);
+  const message = String(replyMessage || data.message || data.description || '').slice(0, 10000);
+  const details = [
+    `Type : ${role}`,
+    `Nom : ${name}`,
+    `E-mail : ${email}`,
+    `Demande : ${snap.id}`,
+    data.userId ? `Compte : ${data.userId}` : '',
+    data.rideId ? `Course : ${data.rideId}` : '',
+    '',
+    message,
+  ].filter((line) => line !== undefined);
+  const transporter = createContactMailer();
+  await transporter.sendMail({
+    from: { name: 'GMH VTC', address: contactEmail },
+    to: contactEmail,
+    replyTo: contact.email || contactEmail,
+    subject: `[GMH VTC] ${role} — ${subject}`,
+    text: [...details, '', `Source : ${source}`].join('\n'),
+  });
+}
+
+exports.notifyContactNewSupport = onDocumentCreated({
+  document: 'support/{ticketId}', secrets: [hostingerEmailPassword],
+}, (event) => notifyContactOfSupportRequest(event, 'support'));
+
+exports.notifyContactRideReport = onDocumentCreated({
+  document: 'support_tickets/{ticketId}', secrets: [hostingerEmailPassword],
+}, (event) => notifyContactOfSupportRequest(event, 'support_tickets'));
+
+async function notifyContactOfSupportReply(event, source) {
+  const before = event.data?.before.data()?.replies;
+  const after = event.data?.after.data()?.replies;
+  if (!Array.isArray(after)) return;
+  const added = after.slice(Array.isArray(before) ? before.length : 0)
+    .filter((reply) => reply?.sender === 'user' && reply.message);
+  if (!added.length) return;
+  await notifyContactOfSupportRequest(
+    { data: event.data.after }, source, added.map((reply) => reply.message).join('\n\n'),
+  );
+}
+
+exports.notifyContactSupportReply = onDocumentUpdated({
+  document: 'support/{ticketId}', secrets: [hostingerEmailPassword],
+}, (event) => notifyContactOfSupportReply(event, 'support'));
+
+exports.notifyContactRideReportReply = onDocumentUpdated({
+  document: 'support_tickets/{ticketId}', secrets: [hostingerEmailPassword],
+}, (event) => notifyContactOfSupportReply(event, 'support_tickets'));
+
+async function sendSupportAcknowledgement(event) {
+  const snap = event.data;
+  if (!snap) return;
+  const data = snap.data() || {};
+  const role = (data.userType || data.userRole) === 'driver' ? 'Chauffeur' : 'Client';
+  const contact = await getSupportContact(data.userId, role);
+  if (!contact.email) {
+    console.warn('Accusé impossible sans adresse e-mail', snap.id);
+    return;
+  }
+
+  const db = admin.firestore();
+  const claimed = await db.runTransaction(async (transaction) => {
+    const current = await transaction.get(snap.ref);
+    if (!current.exists) return false;
+    const state = current.data() || {};
+    if (state.ackEmailStatus === 'sent') return false;
+    const started = state.ackEmailStartedAt?.toMillis?.() || 0;
+    if (state.ackEmailStatus === 'sending' && Date.now() - started < 300000) {
+      throw new Error('Accusé déjà en cours d’envoi');
+    }
+    transaction.update(snap.ref, {
+      ackEmailStatus: 'sending',
+      ackEmailStartedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return true;
+  });
+  if (!claimed) return;
+
+  try {
+    await createContactMailer().sendMail({
+      from: { name: 'GMH VTC', address: contactEmail },
+      to: contact.email,
+      replyTo: contactEmail,
+      subject: `GMH VTC — Demande reçue · ${snap.id}`,
+      text: [
+        'Bonjour,',
+        '',
+        'Nous avons bien reçu votre demande. Notre équipe va l’examiner et vous répondra dans les plus brefs délais.',
+        '',
+        `Référence de votre demande : ${snap.id}`,
+        '',
+        'Merci de votre confiance.',
+        'L’équipe GMH VTC',
+      ].join('\n'),
+    });
+  } catch (error) {
+    await snap.ref.update({ ackEmailStatus: 'failed' });
+    throw error;
+  }
+  await snap.ref.update({
+    ackEmailStatus: 'sent',
+    ackEmailSentAt: admin.firestore.FieldValue.serverTimestamp(),
+  });
+}
+
+exports.sendSupportAcknowledgement = onDocumentCreated({
+  document: 'support/{ticketId}', secrets: [hostingerEmailPassword],
+}, sendSupportAcknowledgement);
+
+exports.sendRideReportAcknowledgement = onDocumentCreated({
+  document: 'support_tickets/{ticketId}', secrets: [hostingerEmailPassword],
+}, sendSupportAcknowledgement);
 
 const ALLOWED_ADMIN_EMAILS = [
   'admin@gmhvtc.com',

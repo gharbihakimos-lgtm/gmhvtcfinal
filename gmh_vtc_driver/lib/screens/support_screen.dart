@@ -181,7 +181,8 @@ class SupportScreen extends StatelessWidget {
 }
 
 class NewTicketScreen extends StatefulWidget {
-  const NewTicketScreen({super.key});
+  final String initialSubject;
+  const NewTicketScreen({super.key, this.initialSubject = ''});
 
   @override
   State<NewTicketScreen> createState() => _NewTicketScreenState();
@@ -191,6 +192,12 @@ class _NewTicketScreenState extends State<NewTicketScreen> {
   final _subjectController = TextEditingController();
   final _messageController = TextEditingController();
   bool _isSubmitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _subjectController.text = widget.initialSubject;
+  }
 
   @override
   void dispose() {

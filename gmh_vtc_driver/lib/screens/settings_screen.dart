@@ -222,13 +222,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 style: TextStyle(color: context.textPrimary, fontSize: 14),
               ),
               subtitle: Text(
-                'contact@gmhmotors.fr',
+                'contact@gmhvtc.fr',
                 style: TextStyle(color: context.textSecondary, fontSize: 12),
               ),
               onTap: () async {
                 final uri = Uri(
                   scheme: 'mailto',
-                  path: 'contact@gmhmotors.fr',
+                  path: 'contact@gmhvtc.fr',
                   queryParameters: {'subject': 'Support Chauffeur GMH VTC'},
                 );
                 final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);

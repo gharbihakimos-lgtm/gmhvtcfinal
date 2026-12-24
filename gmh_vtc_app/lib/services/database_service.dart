@@ -408,7 +408,8 @@ class DatabaseService {
       return existing;
     }
     final localPart = email.split('@').first;
-    final cleaned = localPart.replaceAll(RegExp(r'[^A-Za-z0-9]'), '').toUpperCase();
+    final cleaned =
+        localPart.replaceAll(RegExp(r'[^A-Za-z0-9]'), '').toUpperCase();
     final prefix = cleaned.length >= 4
         ? cleaned.substring(0, 4)
         : cleaned.padRight(4, 'G');
@@ -477,15 +478,27 @@ class DatabaseService {
       final drivers = await Future.wait(snapshot.docs.map((locationDoc) async {
         final location = locationDoc.data();
         final driverId = location['driverId'] ?? locationDoc.id;
+        final liveCategories = location['vehicleCategories'];
+        if (liveCategories is List) {
+          return {
+            ...location,
+            'driverId': driverId,
+            'vehicleCategories': List<String>.from(liveCategories)
+          };
+        }
         var categories = _vehicleCategoriesCache[driverId];
         final fetchedAt = _vehicleCategoriesFetchedAt[driverId];
         if (categories == null ||
             fetchedAt == null ||
             DateTime.now().difference(fetchedAt) > const Duration(minutes: 1)) {
-          final publicDoc =
-              await _db.collection('driver_public').doc(driverId).get();
-          final value = publicDoc.data()?['vehicleCategories'];
-          categories = value is List ? List<String>.from(value) : <String>[];
+          try {
+            final publicDoc =
+                await _db.collection('driver_public').doc(driverId).get();
+            final value = publicDoc.data()?['vehicleCategories'];
+            categories = value is List ? List<String>.from(value) : <String>[];
+          } catch (_) {
+            categories = <String>[];
+          }
           _vehicleCategoriesCache[driverId] = categories;
           _vehicleCategoriesFetchedAt[driverId] = DateTime.now();
         }

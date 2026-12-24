@@ -34,33 +34,43 @@ class LegalScreen extends StatelessWidget {
             _buildSectionHeader(context, 'CONDITIONS GÉNÉRALES D\'UTILISATION'),
             const SizedBox(height: 16),
 
-            _buildParagraph(context, 'Objet du service',
+            _buildParagraph(
+                context,
+                'Objet du service',
                 'La plateforme GMH VTC met en relation des utilisateurs avec des chauffeurs privés titulaires d\'une carte professionnelle VTC. '
                     'Le service permet la réservation de trajets à la demande ou programmés, dans le respect de la réglementation française en vigueur relative au transport de personnes. '
                     'L\'utilisation de l\'application implique l\'acceptation pleine et entière des présentes conditions générales d\'utilisation.'),
             const SizedBox(height: 12),
 
-            _buildParagraph(context, 'Inscription et compte utilisateur',
+            _buildParagraph(
+                context,
+                'Inscription et compte utilisateur',
                 'Pour accéder au service, l\'utilisateur doit créer un compte en fournissant des informations exactes et à jour, notamment son adresse email et un mot de passe sécurisé. '
                     'L\'utilisateur est responsable de la confidentialité de ses identifiants de connexion. '
                     'Toute activité réalisée depuis son compte est réputée avoir été effectuée par l\'utilisateur lui-même. '
                     'GMH VTC se réserve le droit de suspendre ou de supprimer tout compte en cas de violation des présentes conditions.'),
             const SizedBox(height: 12),
 
-            _buildParagraph(context, 'Utilisation du service',
+            _buildParagraph(
+                context,
+                'Utilisation du service',
                 'L\'utilisateur s\'engage à utiliser le service de manière conforme à sa destination. '
                     'Il est interdit d\'utiliser la plateforme à des fins illicites, frauduleuses ou portant atteinte aux droits de tiers. '
                     'Les réservations passées via l\'application constituent un engagement ferme. '
                     'Toute annulation tardive ou absence non signalée pourra donner lieu à des frais conformément à la grille tarifaire en vigueur.'),
             const SizedBox(height: 12),
 
-            _buildParagraph(context, 'Responsabilités',
+            _buildParagraph(
+                context,
+                'Responsabilités',
                 'GMH VTC agit en qualité d\'intermédiaire technique entre les utilisateurs et les chauffeurs partenaires. '
                     'La société ne saurait être tenue responsable des retards liés aux conditions de circulation, des dommages causés par un tiers ou des événements de force majeure. '
                     'Les chauffeurs partenaires sont des professionnels indépendants, assurés et titulaires de toutes les autorisations nécessaires à l\'exercice de leur activité.'),
             const SizedBox(height: 12),
 
-            _buildParagraph(context, 'Données personnelles',
+            _buildParagraph(
+                context,
+                'Données personnelles',
                 'Les données personnelles collectées dans le cadre de l\'utilisation du service sont traitées conformément à la réglementation en vigueur, '
                     'notamment le Règlement Général sur la Protection des Données (RGPD). '
                     'Pour plus d\'informations, veuillez consulter notre Politique de Confidentialité ci-dessous.'),
@@ -73,28 +83,36 @@ class LegalScreen extends StatelessWidget {
             _buildSectionHeader(context, 'POLITIQUE DE CONFIDENTIALITÉ'),
             const SizedBox(height: 16),
 
-            _buildParagraph(context, 'Collecte de données',
+            _buildParagraph(
+                context,
+                'Collecte de données',
                 'Dans le cadre de l\'utilisation de l\'application GMH VTC, nous collectons les données suivantes : '
                     'nom, prénom, adresse email, numéro de téléphone, données de localisation GPS lors des trajets, '
                     'informations de paiement (traitées de manière sécurisée par nos prestataires certifiés PCI-DSS), '
                     'et historique des courses. Ces données sont nécessaires à la fourniture du service et à l\'amélioration de l\'expérience utilisateur.'),
             const SizedBox(height: 12),
 
-            _buildParagraph(context, 'Droits de l\'utilisateur',
+            _buildParagraph(
+                context,
+                'Droits de l\'utilisateur',
                 'Conformément au RGPD, vous disposez d\'un droit d\'accès, de rectification, de portabilité et de suppression de vos données personnelles. '
                     'Vous pouvez également vous opposer au traitement de vos données ou demander la limitation de celui-ci. '
                     'Pour exercer ces droits, vous pouvez nous contacter à l\'adresse suivante : contact@gmhvtc.fr. '
                     'Nous nous engageons à traiter votre demande dans un délai maximum de 30 jours.'),
             const SizedBox(height: 12),
 
-            _buildParagraph(context, 'Suppression des données',
+            _buildParagraph(
+                context,
+                'Suppression des données',
                 'Vous pouvez demander la suppression de votre compte et de l\'ensemble de vos données personnelles à tout moment. '
-                    'La suppression sera effective dans un délai de 72 heures suivant la demande, '
-                    'sous réserve des obligations légales de conservation qui pourraient s\'appliquer (notamment les obligations fiscales et comptables). '
+                    'La demande sera examinée dans les délais applicables au RGPD, '
+                    'sous réserve des obligations légales de conservation, notamment fiscales et comptables. '
                     'Les données anonymisées à des fins statistiques pourront être conservées.'),
             const SizedBox(height: 12),
 
-            _buildParagraph(context, 'Cookies et traceurs',
+            _buildParagraph(
+                context,
+                'Cookies et traceurs',
                 'L\'application GMH VTC utilise des technologies de suivi limitées et strictement nécessaires au bon fonctionnement du service. '
                     'Aucun cookie publicitaire n\'est utilisé. '
                     'Les données de session et de préférences utilisateur sont stockées localement sur l\'appareil. '
@@ -104,20 +122,88 @@ class LegalScreen extends StatelessWidget {
             Divider(color: context.divider),
             const SizedBox(height: 32),
 
+            const SizedBox(height: 32),
+            Divider(color: context.divider),
+            const SizedBox(height: 32),
+            _buildSectionHeader(context, 'INFORMATIONS SUR LES COURSES'),
+            const SizedBox(height: 16),
+            _buildParagraph(
+                context,
+                'Prix et paiement',
+                'Le prix estimé est affiché avant la commande. Il dépend notamment du véhicule, de la distance, de la durée et des éventuels suppléments indiqués. '
+                    'Le montant final peut évoluer si le trajet ou les prestations changent, notamment en cas d’attente. Consultez le détail de la course et contactez l’assistance en cas de contestation. '
+                    'Les courses Groupe sont réservables uniquement en espèces. Les paiements par carte disponibles sont traités par Stripe.'),
+            const SizedBox(height: 12),
+            _buildParagraph(
+                context,
+                'Annulation et réclamations',
+                'Vous pouvez consulter l’état de votre réservation dans l’application. Les frais éventuels d’annulation doivent être communiqués avant leur application. '
+                    'Pour signaler un problème de trajet, de paiement ou de comportement, contactez contact@gmhvtc.fr en indiquant la référence de la course. '
+                    'Après une réclamation préalable restée sans solution, un consommateur peut saisir le médiateur de la consommation compétent. '
+                    'Les coordonnées du médiateur désigné doivent être communiquées par le professionnel.'),
+            const SizedBox(height: 12),
+            _buildParagraph(
+                context,
+                'Accessibilité et assistance',
+                'Signalez vos besoins de mobilité lors de la réservation ou contactez l’assistance pour préparer la prise en charge. '
+                    'En cas d’urgence, contactez les services d’urgence compétents. Pour toute autre difficulté, utilisez l’assistance de l’application.'),
+            const SizedBox(height: 32),
+            Divider(color: context.divider),
+            const SizedBox(height: 32),
+            _buildSectionHeader(context, 'UTILISATION DES DONNÉES'),
+            const SizedBox(height: 16),
+            _buildParagraph(
+                context,
+                'Finalités et destinataires',
+                'Les données du compte, les adresses de prise en charge et de destination, la localisation pendant le service, les échanges et l’historique servent à organiser et suivre les courses, gérer les comptes et traiter les demandes. '
+                    'Pour les chauffeurs, les justificatifs professionnels et du véhicule servent à examiner le dossier. '
+                    'Les données nécessaires sont communiquées aux intervenants concernés par la course et aux prestataires utilisés pour l’hébergement, les notifications, les itinéraires et les paiements. '
+                    'Les traitements nécessaires au service reposent sur l’exécution du contrat. Les obligations comptables relèvent des obligations légales.'),
+            const SizedBox(height: 12),
+            _buildParagraph(
+                context,
+                'Localisation et conservation',
+                'La localisation dépend des autorisations de votre appareil ou navigateur. Vous pouvez les modifier dans ses réglages. '
+                    'Sans localisation, renseignez manuellement une adresse de départ lorsque cette option est disponible. '
+                    'Les données sont conservées pendant la durée nécessaire à chaque finalité, puis supprimées ou archivées selon les obligations applicables. '
+                    'Certains prestataires peuvent traiter des données hors de l’Espace économique européen. Contactez-nous pour connaître les garanties applicables.'),
+            const SizedBox(height: 12),
+            _buildParagraph(context, 'Réclamation auprès de la CNIL',
+                'Pour exercer vos droits sur vos données, écrivez à contact@gmhvtc.fr. Vous pouvez également adresser une réclamation à la CNIL sur cnil.fr.'),
+            const SizedBox(height: 32),
+            Divider(color: context.divider),
+            const SizedBox(height: 32),
+            _buildSectionHeader(context, 'INFORMATIONS POUR LES CHAUFFEURS'),
+            const SizedBox(height: 16),
+            _buildParagraph(
+                context,
+                'Proposition de course et rémunération',
+                'Avant d’accepter une proposition, consultez la destination, la distance et le prix minimal garanti après déduction de la commission lorsque ces informations sont présentées. '
+                    'Le détail des frais et de la rémunération figure dans les éléments de course et de gains. Contactez l’assistance en cas d’écart.'),
+            const SizedBox(height: 12),
+            _buildParagraph(
+                context,
+                'Liberté du chauffeur',
+                'Le chauffeur indépendant peut accepter ou refuser une proposition et choisir son itinéraire en tenant compte des conditions de circulation. '
+                    'Le refus d’une proposition ne doit pas entraîner de pénalisation. Pour signaler une difficulté concernant votre compte ou une décision de la plateforme, contactez l’assistance.'),
+            const SizedBox(height: 12),
             // ─── Section 3 : Mentions légales ───
             _buildSectionHeader(context, 'MENTIONS LÉGALES'),
             const SizedBox(height: 16),
 
             _buildInfoRow(context, 'Raison sociale', 'GMH MOTORS SASU'),
             _buildInfoRow(context, 'Capital', '10 000 €'),
-            _buildInfoRow(context, 'Siège social', '280 rue de fougeres 35700 Rennes'),
+            _buildInfoRow(
+                context, 'Siège social', '280 rue de fougeres 35700 Rennes'),
             _buildInfoRow(context, 'SIRET', '99274590100015'),
             _buildInfoRow(context, 'RCS', 'Rennes'),
             _buildInfoRow(context, 'Dir. publication', 'Gharbi Mohamed Hakim'),
             _buildInfoRow(context, 'Email', 'contact@gmhvtc.fr'),
-            _buildInfoRow(context, 'Hébergement', 'Firebase (Google LLC)'),
+            _buildInfoRow(
+                context, 'Hébergement', 'Google LLC, Firebase Hosting'),
             _buildInfoRow(context, 'Droit applicable', 'Droit français'),
-            _buildInfoRow(context, 'Juridiction compétente', 'Tribunal de commerce de Rennes'),
+            _buildInfoRow(context, 'Litiges',
+                'Les juridictions compétentes sont déterminées selon les règles applicables.'),
 
             const SizedBox(height: 48),
           ],

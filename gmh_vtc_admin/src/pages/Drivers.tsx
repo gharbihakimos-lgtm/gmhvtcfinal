@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   collection,
   getDocs,
+  onSnapshot,
   doc,
   writeBatch,
   serverTimestamp,
@@ -223,10 +224,9 @@ export const Drivers: React.FC = () => {
   } | null>(null);
   const [copiedPwd, setCopiedPwd] = useState(false);
 
-  const fetchDrivers = useCallback(async () => {
+  const fetchDrivers = useCallback(() => {
     setLoading(true);
-    try {
-      const snap = await getDocs(collection(db, 'drivers'));
+    return onSnapshot(collection(db, 'drivers'), (snap) => {
       const list: Driver[] = [];
       snap.forEach((docSnap) => {
         const data = docSnap.data();
@@ -254,19 +254,23 @@ export const Drivers: React.FC = () => {
       });
       setDrivers(list);
       setSelectedDriver((prev) => (prev ? list.find((d) => d.id === prev.id) || null : null));
-    } catch (err) {
-      console.error(err);
-    } finally {
       setLoading(false);
-    }
+    }, (err) => {
+      console.error(err);
+      setLoading(false);
+    });
   }, []);
 
   useEffect(() => {
+    let unsubscribe: (() => void) | undefined;
     let active = true;
     void Promise.resolve().then(() => {
-      if (active) void fetchDrivers();
+      if (active) unsubscribe = fetchDrivers();
     });
-    return () => { active = false; };
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
   }, [fetchDrivers]);
 
   const openDriverDossier = (driver: Driver) => {

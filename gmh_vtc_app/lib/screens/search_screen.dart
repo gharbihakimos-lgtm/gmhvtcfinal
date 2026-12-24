@@ -73,6 +73,20 @@ class _SearchScreenState extends State<SearchScreen> {
     });
   }
 
+  Future<void> _submitSearch() async {
+    final query = _controller.text.trim();
+    if (query.length < 3) return;
+    _debounce?.cancel();
+    setState(() => _isSearching = true);
+    final results = await GeocodingService.searchAddress(query);
+    if (!mounted || _controller.text.trim() != query) return;
+    setState(() {
+      _results = results;
+      _isSearching = false;
+    });
+    if (results.isNotEmpty) Navigator.pop(context, results.first);
+  }
+
   void _showSearchAndSaveFavoriteDialog(String type, String title) {
     final searchCtrl = TextEditingController();
     List<Place> searchResults = [];
@@ -174,7 +188,8 @@ class _SearchScreenState extends State<SearchScreen> {
                                           .saveFavoriteAddress(
                                               _user.uid, type, placeData);
                                       await _loadFavorites();
-                                      if (context.mounted) Navigator.pop(context);
+                                      if (context.mounted)
+                                        Navigator.pop(context);
                                     }
                                   },
                                 );
@@ -406,6 +421,8 @@ class _SearchScreenState extends State<SearchScreen> {
                           controller: _controller,
                           focusNode: _focusNode,
                           onChanged: _onSearchChanged,
+                          textInputAction: TextInputAction.search,
+                          onSubmitted: (_) => _submitSearch(),
                           style: TextStyle(
                             color: context.textPrimary,
                             fontSize: 15,

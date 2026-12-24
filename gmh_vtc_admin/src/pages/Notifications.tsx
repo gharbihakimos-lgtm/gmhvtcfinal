@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Send, BellRing, RefreshCw } from 'lucide-react';
-import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore';
+import { Send, BellRing } from 'lucide-react';
+import { collection, getDocs, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useToast } from '../context/ToastContext';
 import {
@@ -18,6 +18,8 @@ interface Campaign {
   target: string;
   zone?: string;
   status: string;
+  category?: string;
+  accountType?: 'client' | 'driver';
   sentCount?: number;
   failureCount?: number;
   totalTokens?: number;
@@ -48,11 +50,10 @@ export const Notifications: React.FC = () => {
   const [history, setHistory] = useState<Campaign[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
 
-  const fetchHistory = useCallback(async () => {
+  const subscribeHistory = useCallback(() => {
     setLoadingHistory(true);
-    try {
-      const q = query(collection(db, 'notifications'), orderBy('timestamp', 'desc'), limit(50));
-      const snap = await getDocs(q);
+    const q = query(collection(db, 'notifications'), orderBy('timestamp', 'desc'), limit(50));
+    return onSnapshot(q, (snap) => {
       setHistory(
         snap.docs.map((d) => ({
           id: d.id,
@@ -61,6 +62,8 @@ export const Notifications: React.FC = () => {
           target: d.data().target || 'all',
           zone: d.data().zone || '',
           status: d.data().status || 'sent',
+          category: d.data().category,
+          accountType: d.data().accountType,
           sentCount: d.data().sentCount,
           failureCount: d.data().failureCount,
           totalTokens: d.data().totalTokens,
@@ -69,12 +72,12 @@ export const Notifications: React.FC = () => {
           timestamp: d.data().timestamp || null,
         }))
       );
-    } catch (err) {
+      setLoadingHistory(false);
+    }, (err) => {
       console.error('Error loading notification history:', err);
       setHistory([]);
-    } finally {
       setLoadingHistory(false);
-    }
+    });
   }, []);
 
   const fetchRecipients = useCallback(async (userType: AdminUserType) => {
@@ -100,12 +103,13 @@ export const Notifications: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    let unsubscribe: (() => void) | undefined;
     let active = true;
     void Promise.resolve().then(() => {
-      if (active) void fetchHistory();
+      if (active) unsubscribe = subscribeHistory();
     });
-    return () => { active = false; };
-  }, [fetchHistory]);
+    return () => { active = false; unsubscribe?.(); };
+  }, [subscribeHistory]);
 
   useEffect(() => {
     if (target !== 'user') return;
@@ -149,7 +153,6 @@ export const Notifications: React.FC = () => {
       setTitle('');
       setMessage('');
       setTargetUserId('');
-      await fetchHistory();
     } catch (err) {
       const msg = formatAdminCallableError(err);
       setFeedback({ type: 'err', text: msg });
@@ -313,10 +316,7 @@ export const Notifications: React.FC = () => {
 
         <div className="glass-panel" style={{ padding: '24px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-            <h4 style={{ fontSize: '1.05rem', fontWeight: 500 }}>Historique des campagnes</h4>
-            <button className="btn btn-outline" style={{ padding: '5px 10px' }} onClick={() => void fetchHistory()}>
-              <RefreshCw size={14} /> Actualiser
-            </button>
+            <h4 style={{ fontSize: '1.05rem', fontWeight: 500 }}>Activité récente et inscriptions</h4>
           </div>
           {loadingHistory ? (
             <p style={{ color: 'var(--text-secondary)' }}>Chargement...</p>
@@ -330,7 +330,9 @@ export const Notifications: React.FC = () => {
                     <strong>{item.title}</strong>
                     <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                       <span className="badge badge-info">
-                        {targetLabel(item.target)}{item.zone ? ` · ${item.zone}` : ''}
+                        {item.category === 'registration'
+                          ? `Inscription ${item.accountType === 'driver' ? 'chauffeur' : 'client'}`
+                          : `${targetLabel(item.target)}${item.zone ? ` · ${item.zone}` : ''}`}
                       </span>
                       <span className={`badge ${item.status === 'sent' ? 'badge-success' : item.status === 'failed' ? 'badge-error' : 'badge-warning'}`}>
                         {item.status === 'no_tokens'
