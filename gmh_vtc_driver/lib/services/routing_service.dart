@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import '../models/route_info.dart';
@@ -56,9 +57,34 @@ class RoutingService {
         );
       }
     } catch (_) {
-      // Network error or invalid response — return null
+      // Network error or invalid response — fall through to the server.
     }
 
-    return null;
+    // Some browsers cannot reach the public routing endpoint (CORS/network).
+    // Ask the server for the same road geometry.
+    try {
+      final result = await FirebaseFunctions.instanceFor(region: 'europe-west1')
+          .httpsCallable('getRideRoute')
+          .call({
+        'points': points
+            .map((p) => {'lat': p.latitude, 'lng': p.longitude})
+            .toList(),
+      });
+      final data = Map<String, dynamic>.from(result.data as Map);
+      final routePoints = (data['points'] as List)
+          .map((p) => LatLng(
+                (p['lat'] as num).toDouble(),
+                (p['lng'] as num).toDouble(),
+              ))
+          .toList();
+      if (routePoints.length < 2) return null;
+      return RouteInfo(
+        points: routePoints,
+        distanceKm: (data['distanceKm'] as num).toDouble(),
+        durationMinutes: (data['durationMinutes'] as num).toDouble(),
+      );
+    } catch (_) {
+      return null;
+    }
   }
 }
