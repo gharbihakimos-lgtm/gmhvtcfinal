@@ -342,15 +342,16 @@ exports.adminDeleteUser = onCall(async (request) => {
     }
   }
 
-  const batch = db.batch();
   if (userType === "driver") {
-    batch.delete(db.collection("drivers").doc(cleanUid));
-    batch.delete(db.collection("driver_public").doc(cleanUid));
-    batch.delete(db.collection("driver_locations").doc(cleanUid));
+    await db.recursiveDelete(db.collection("drivers").doc(cleanUid));
+    await Promise.all([
+      db.collection("driver_public").doc(cleanUid).delete().catch(() => {}),
+      db.collection("driver_locations").doc(cleanUid).delete().catch(() => {}),
+      db.collection("driver_dispatch").doc(cleanUid).delete().catch(() => {}),
+    ]);
   } else {
-    batch.delete(db.collection("users").doc(cleanUid));
+    await db.recursiveDelete(db.collection("users").doc(cleanUid));
   }
-  await batch.commit();
 
   await writeAuditLog(db, request.auth, `${userType}_deleted`, userType, cleanUid, { authDeleted });
   return { uid: cleanUid, deleted: true, authDeleted };

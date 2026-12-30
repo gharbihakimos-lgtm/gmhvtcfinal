@@ -248,6 +248,9 @@ class RideBottomSheet extends StatelessWidget {
                 if (vehicle.id == 'eco') {
                   carModels = "Peugeot 308, Toyota Yaris ou similaire";
                   capacities = "4 places • Économique";
+                } else if (vehicle.id == 'elec') {
+                  carModels = "Véhicule 100% électrique";
+                  capacities = "4 places • 100% Électrique";
                 } else if (vehicle.id == 'confort') {
                   carModels = "Peugeot 508 Hybrid, Tesla Model 3";
                   capacities = "3 places • Confort Supérieur";

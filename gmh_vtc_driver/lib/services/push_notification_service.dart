@@ -4,6 +4,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'ride_alert_service.dart';
 
 // Background message handler
 @pragma('vm:entry-point')
@@ -28,8 +29,10 @@ class PushNotificationService {
 
   PushNotificationService._internal();
 
+  static const String _webVapidKey =
+      'BAOw_Rs5eN3jKh__Rjbi4KbCBE_vWZeKjSZJaoLtrYlPNJmOFntUVAnVboB4uomc2QKbWkA42REoWSgpfnoZO5Y';
+
   Future<void> initialize() async {
-    if (kIsWeb) return;
     // 1. Demander la permission
     NotificationSettings settings = await _fcm.requestPermission(
       alert: true,
@@ -50,6 +53,14 @@ class PushNotificationService {
     _fcm.onTokenRefresh.listen((newToken) {
       _updateTokenInFirestore(newToken);
     });
+
+    if (kIsWeb) {
+      FirebaseMessaging.onMessage.listen((RemoteMessage message) {
+        debugPrint("Message Web reçu en premier plan: ${message.notification?.title}");
+        RideAlertService.instance.playNotificationFeedback();
+      });
+      return;
+    }
 
     // 3. Configuration pour les notifications en mode Foreground (Local Notifications)
     const AndroidInitializationSettings initializationSettingsAndroid =
@@ -81,6 +92,7 @@ class PushNotificationService {
 
     FirebaseMessaging.onMessage.listen((RemoteMessage message) {
       debugPrint("Message reçu en premier plan: ${message.notification?.title}");
+      RideAlertService.instance.playNotificationFeedback();
       _showLocalNotification(message);
     });
 
@@ -91,7 +103,9 @@ class PushNotificationService {
 
   Future<void> saveFCMToken() async {
     try {
-      String? token = await _fcm.getToken();
+      String? token = await _fcm.getToken(
+        vapidKey: kIsWeb ? _webVapidKey : null,
+      );
       if (token != null) {
         await _updateTokenInFirestore(token);
       }
@@ -104,7 +118,10 @@ class PushNotificationService {
     final user = FirebaseAuth.instance.currentUser;
     if (user != null) {
       await FirebaseFirestore.instance.collection('drivers').doc(user.uid).set(
-        {'fcmToken': token},
+        {
+          'fcmToken': token,
+          'fcmTokenUpdatedAt': FieldValue.serverTimestamp(),
+        },
         SetOptions(merge: true),
       );
     }

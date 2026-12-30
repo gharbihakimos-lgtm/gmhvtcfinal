@@ -1,6 +1,7 @@
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'dart:async';
@@ -12,6 +13,8 @@ import '../widgets/map_layers.dart';
 import '../widgets/cancel_reason_dialog.dart';
 import '../services/navigation_service.dart';
 import '../services/location_service.dart';
+import '../services/ride_alert_service.dart';
+import '../services/routing_service.dart';
 import 'package:geolocator/geolocator.dart';
 
 import '../services/database_service.dart';
@@ -19,6 +22,7 @@ import 'package:haptic_feedback/haptic_feedback.dart';
 import '../utils/address_utils.dart';
 
 import '../widgets/rating_dialog.dart';
+import '../widgets/safety_check_sheet.dart';
 import 'ride_chat_screen.dart';
 import 'package:simple_pip_mode/simple_pip.dart';
 import 'package:simple_pip_mode/pip_widget.dart';
@@ -31,6 +35,9 @@ class ActiveRideScreen extends StatefulWidget {
   final String rideId;
   final String clientId;
   final Map<String, dynamic> rideData;
+  final ValueListenable<Map<String, dynamic>?>? queuedRideListenable;
+  final VoidCallback? onStarted;
+  final ValueChanged<String?>? onCompleted;
 
   const ActiveRideScreen({
     super.key,
@@ -39,6 +46,9 @@ class ActiveRideScreen extends StatefulWidget {
     required this.rideId,
     required this.clientId,
     required this.rideData,
+    this.queuedRideListenable,
+    this.onStarted,
+    this.onCompleted,
   });
 
   @override
@@ -46,6 +56,11 @@ class ActiveRideScreen extends StatefulWidget {
 }
 
 class _ActiveRideScreenState extends State<ActiveRideScreen> {
+  static const MethodChannel _appControlChannel = MethodChannel(
+    'fr.gmhvtc.driver/app_control',
+  );
+  static const double _autoArrivalRadiusMeters = 50.0;
+
   final MapController _mapController = MapController();
   final MapController _pipMapController = MapController();
   bool _mapReady = false;
@@ -55,14 +70,22 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
   StreamSubscription<DocumentSnapshot>? _rideSub;
   Timer? _waitingTimer;
   int _waitingSeconds = 0;
+  bool _didAutoReturnPickup = false;
+  bool _didAutoReturnDropoff = false;
+  int _swipeResetCounter = 0;
 
   LatLng? _currentPosition;
   double _currentBearing = 0.0;
   StreamSubscription<Position>? _positionSub;
+  Timer? _locationSyncTimer;
   bool _ownsLocationTracking = false;
   StreamSubscription<QuerySnapshot>? _messagesSub;
   bool _isFirstMessagesLoad = true;
   bool _hasUnreadMessages = false;
+  late List<LatLng> _approachRoute;
+  late List<LatLng> _transitRoute;
+  late Map<String, dynamic> _liveRideData;
+  int _lastDestinationChangeCount = 0;
 
   String _instruction = 'Suivez l\'itinéraire';
   String _subText = 'Navigation vers le client...';
@@ -71,15 +94,65 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
   double? _currentSpeed;
   final bool _isSpeeding = false;
 
+  LatLng? _extractPoint(Map<String, dynamic> data, {required bool pickup}) {
+    final nested = pickup
+        ? (data['pickup'] as Map?)
+        : ((data['destination'] as Map?) ?? (data['dropoff'] as Map?));
+    double? lat;
+    double? lng;
+    if (nested != null) {
+      final loc = nested['location'] as Map?;
+      lat = ((loc?['latitude'] ?? nested['lat'] ?? nested['latitude']) as num?)
+          ?.toDouble();
+      lng = ((loc?['longitude'] ?? nested['lng'] ?? nested['longitude']) as num?)
+          ?.toDouble();
+    }
+    lat ??= (data[pickup ? 'pickupLat' : 'destinationLat'] as num?)?.toDouble();
+    lng ??= (data[pickup ? 'pickupLng' : 'destinationLng'] as num?)?.toDouble();
+    if (lat == null || lng == null || !lat.isFinite || !lng.isFinite) {
+      return null;
+    }
+    return LatLng(lat, lng);
+  }
+
+  String _clientFirstName() {
+    final raw = (widget.rideData['clientName'] as String?)?.trim() ?? '';
+    if (raw.isEmpty) return 'Client';
+    return raw.split(RegExp(r'\s+')).first;
+  }
+
+  Future<void> _bringAppToFront() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _appControlChannel.invokeMethod('bringToFront');
+    } catch (e) {
+      debugPrint('bringToFront unavailable: $e');
+    }
+  }
+
   void _updatePosition(Position position) {
     if (!mounted) return;
     final current = LatLng(position.latitude, position.longitude);
-    final target = _rideState == ActiveRideState.inTransit
-        ? widget.transitRoute.last
-        : widget.approachRoute.last;
+    final isTransit = _rideState == ActiveRideState.inTransit;
+    final route = isTransit ? _transitRoute : _approachRoute;
+    final target =
+        _extractPoint(_liveRideData, pickup: !isTransit) ??
+        (route.isNotEmpty ? route.last : current);
     final meters = const Distance()
         .as(LengthUnit.Meter, current, target)
         .round();
+    final firstName = _clientFirstName();
+    final shouldAutoArrive =
+        _rideState == ActiveRideState.approaching &&
+        !_didAutoReturnPickup &&
+        route.isNotEmpty &&
+        meters <= _autoArrivalRadiusMeters;
+    final shouldAutoReturnDropoff =
+        _rideState == ActiveRideState.inTransit &&
+        !_didAutoReturnDropoff &&
+        route.isNotEmpty &&
+        meters <= _autoArrivalRadiusMeters;
+
     setState(() {
       _currentPosition = current;
       if (position.heading.isFinite && position.heading >= 0) {
@@ -89,19 +162,50 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
           ? position.speed * 3.6
           : null;
       _distanceRemaining = meters >= 1000
-          ? (meters / 1000).toStringAsFixed(1) + ' km'
-          : meters.toString() + ' m';
-      _instruction = _rideState == ActiveRideState.inTransit
-          ? 'Vers la destination'
-          : 'Vers le client';
-      _subText = 'Distance à vol d’oiseau';
-      _navigationIcon = _rideState == ActiveRideState.inTransit
-          ? Icons.flag
-          : Icons.location_on;
+          ? '${(meters / 1000).toStringAsFixed(1)} km'
+          : '$meters m';
+      if (_rideState == ActiveRideState.inTransit) {
+        _instruction = 'Dépose de $firstName';
+        _subText = '$_distanceRemaining restants';
+        _navigationIcon = Icons.flag;
+      } else if (_rideState == ActiveRideState.arrived) {
+        _instruction = 'En attente de $firstName';
+        _subText = 'Au point de prise en charge';
+        _navigationIcon = Icons.hourglass_bottom;
+      } else {
+        _instruction = 'Vers $firstName';
+        _subText = '$_distanceRemaining du point de prise en charge';
+        _navigationIcon = Icons.location_on;
+      }
     });
+
+    if (shouldAutoArrive) {
+      _didAutoReturnPickup = true;
+      unawaited(_bringAppToFront());
+      _onJeSuisArrive(autoTriggered: true);
+    } else if (shouldAutoReturnDropoff) {
+      _didAutoReturnDropoff = true;
+      unawaited(_bringAppToFront());
+      Haptics.vibrate(HapticsType.medium);
+      RideAlertService.instance.playNotificationFeedback();
+      if (mounted) {
+        setState(() => _isExpanded = true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Arrivé à destination (${_clientFirstName()}) — glissez pour terminer la course.',
+            ),
+            backgroundColor: context.online,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      }
+    }
+
     if (_mapReady) _mapController.move(current, _mapController.camera.zoom);
-    if (_pipMapReady)
+    if (_pipMapReady) {
       _pipMapController.move(current, _pipMapController.camera.zoom);
+    }
     DatabaseService()
         .updateRideLocation(
           widget.rideId,
@@ -110,16 +214,57 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
         )
         .catchError(
           (Object error) =>
-              debugPrint('GPS upload failed: ' + error.toString()),
+              debugPrint('GPS upload failed: $error'),
         );
   }
 
   @override
   void initState() {
     super.initState();
+    _approachRoute = List<LatLng>.from(widget.approachRoute);
+    _transitRoute = List<LatLng>.from(widget.transitRoute);
+    _liveRideData = Map<String, dynamic>.from(widget.rideData);
+    _lastDestinationChangeCount =
+        ((_liveRideData['destinationChangeCount'] as num?) ?? 0).toInt();
+    final initialStatus = widget.rideData['status'] as String?;
+    final firstName = _clientFirstName();
+    if (initialStatus == 'in_progress') {
+      _rideState = ActiveRideState.inTransit;
+      _instruction = 'Dépose de $firstName';
+      _subText = 'En route vers la destination';
+      _navigationIcon = Icons.flag;
+    } else if (initialStatus == 'arrived') {
+      _rideState = ActiveRideState.arrived;
+      _didAutoReturnPickup = true;
+      _instruction = 'En attente de $firstName';
+      _subText = 'Au point de prise en charge';
+      _navigationIcon = Icons.hourglass_bottom;
+      _startWaitingTimer();
+    } else {
+      _instruction = 'Vers $firstName';
+      _subText = 'Navigation vers le point de prise en charge';
+    }
+    final cachedPos = LocationService().currentPosition;
+    if (cachedPos != null) {
+      _currentPosition = LatLng(cachedPos.latitude, cachedPos.longitude);
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _mapReady) _fitRoute();
+      // Step 3: When accepting a ride (approaching), launch navigation to pickup (point A).
+      if (mounted && _rideState == ActiveRideState.approaching) {
+        final pickup = _extractPoint(widget.rideData, pickup: true) ??
+            (_approachRoute.isNotEmpty ? _approachRoute.last : null);
+        if (pickup != null) {
+          unawaited(
+            NavigationService.launchPreferredNavigation(
+              pickup.latitude,
+              pickup.longitude,
+            ),
+          );
+        }
+      }
     });
+    _loadRoutesIfNeeded();
     _startLocationUpdates();
     if (!kIsWeb) {
       try {
@@ -132,6 +277,15 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     _rideSub = DatabaseService().getRideStream(widget.rideId).listen((doc) {
       if (!doc.exists) return;
       final data = doc.data() as Map<String, dynamic>;
+      final changeCount =
+          ((data['destinationChangeCount'] as num?) ?? 0).toInt();
+      if (mounted) {
+        _liveRideData = Map<String, dynamic>.from(data);
+      }
+      if (changeCount > _lastDestinationChangeCount && mounted) {
+        _lastDestinationChangeCount = changeCount;
+        unawaited(_handleDestinationChangedByClient(data));
+      }
       if (data['status'] == 'cancelled') {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -164,6 +318,7 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
               setState(() {
                 _hasUnreadMessages = true;
               });
+              RideAlertService.instance.playNotificationFeedback();
               _showNewMessageNotification(data['text'] ?? 'Nouveau message');
             }
           }
@@ -175,6 +330,10 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
   Future<void> _startLocationUpdates() async {
     final service = LocationService();
     try {
+      _positionSub = service.locationStream.listen(_updatePosition);
+      if (service.currentPosition != null && mounted) {
+        _updatePosition(service.currentPosition!);
+      }
       if (!service.isTracking) {
         if (!await service.checkAndRequestPermissions() || !mounted) return;
         await service.startTracking();
@@ -184,13 +343,24 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
         if (_ownsLocationTracking) service.stopTracking();
         return;
       }
-      _positionSub = service.locationStream.listen(_updatePosition);
-      final position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-        ),
-      );
-      if (mounted) _updatePosition(position);
+      try {
+        final position = await service.getCurrentPositionWithFallback();
+        if (mounted) _updatePosition(position);
+      } catch (e) {
+        debugPrint('Initial active-ride GPS fix failed: $e');
+      }
+      // Keep position synced every 5s so both driver and client maps stay live
+      // even when stream updates are throttled on mobile/web browsers.
+      _locationSyncTimer?.cancel();
+      _locationSyncTimer = Timer.periodic(const Duration(seconds: 5), (_) async {
+        if (!mounted) return;
+        try {
+          final pos = await service.getCurrentPositionWithFallback();
+          if (mounted) _updatePosition(pos);
+        } catch (_) {
+          // Ignore transient GPS miss; next tick or stream will update.
+        }
+      });
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -255,6 +425,7 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
   @override
   void dispose() {
     _waitingTimer?.cancel();
+    _locationSyncTimer?.cancel();
     _rideSub?.cancel();
     _positionSub?.cancel();
     if (_ownsLocationTracking) LocationService().stopTracking();
@@ -262,14 +433,39 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     super.dispose();
   }
 
+  Future<void> _loadRoutesIfNeeded() async {
+    try {
+      if (_approachRoute.length >= 2 && _approachRoute.length <= 2) {
+        final route = await RoutingService.getRoute(
+          _approachRoute.first,
+          _approachRoute.last,
+        ).timeout(const Duration(seconds: 6));
+        if (mounted && route != null && route.points.isNotEmpty) {
+          setState(() => _approachRoute = route.points);
+          _fitRoute();
+        }
+      }
+      if (_transitRoute.length >= 2 && _transitRoute.length <= 2) {
+        final route = await RoutingService.getRoute(
+          _transitRoute.first,
+          _transitRoute.last,
+        ).timeout(const Duration(seconds: 6));
+        if (mounted && route != null && route.points.isNotEmpty) {
+          setState(() => _transitRoute = route.points);
+          _fitRoute();
+        }
+      }
+    } catch (e) {
+      debugPrint('Background route load failed: $e');
+    }
+  }
+
   void _fitRoute() {
     if (!_mapReady) return;
     final isApproaching =
         _rideState == ActiveRideState.approaching ||
         _rideState == ActiveRideState.arrived;
-    final currentPath = isApproaching
-        ? widget.approachRoute
-        : widget.transitRoute;
+    final currentPath = isApproaching ? _approachRoute : _transitRoute;
 
     if (currentPath.isEmpty) return;
     if (currentPath.length == 1) {
@@ -289,14 +485,108 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     );
   }
 
-  void _onJeSuisArrive() {
-    setState(() {
-      _rideState = ActiveRideState.arrived;
-      _waitingSeconds = 0;
-    });
-    // Update Firestore
-    DatabaseService().updateRideStatus(widget.rideId, 'arrived');
+  Future<void> _handleDestinationChangedByClient(
+    Map<String, dynamic> data,
+  ) async {
+    final newDest = _extractPoint(data, pickup: false);
+    final newAddress =
+        data['destinationAddress']?.toString() ??
+        data['destination']?['address']?.toString() ??
+        'Nouvelle destination';
+    final newPrice = (data['price'] as num?)?.toDouble();
+    final priceLabel = newPrice != null
+        ? '${newPrice.toStringAsFixed(2)} €'
+        : 'recalculé';
 
+    if (newDest != null) {
+      final origin = _currentPosition ??
+          (_transitRoute.isNotEmpty ? _transitRoute.first : newDest);
+      try {
+        final route = await RoutingService.getRoute(origin, newDest);
+        if (mounted) {
+          final distKm = (data['distanceKm'] as num?)?.toDouble();
+          setState(() {
+            _didAutoReturnDropoff = false;
+            _transitRoute = (route != null && route.points.isNotEmpty)
+                ? route.points
+                : [origin, newDest];
+            _instruction = 'Dépose de ${_clientFirstName()}';
+            _subText = '$newAddress • $priceLabel';
+            if (distKm != null) {
+              _distanceRemaining = '${distKm.toStringAsFixed(1)} km';
+            }
+          });
+          _fitRoute();
+        }
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            _didAutoReturnDropoff = false;
+            _transitRoute = [origin, newDest];
+            _instruction = 'Dépose de ${_clientFirstName()}';
+            _subText = '$newAddress • $priceLabel';
+          });
+        }
+      }
+      // Automatically relaunch preferred GPS navigation (Waze/Maps) to the new destination
+      if (_rideState == ActiveRideState.inTransit) {
+        unawaited(
+          NavigationService.launchPreferredNavigation(
+            newDest.latitude,
+            newDest.longitude,
+          ),
+        );
+      }
+    }
+
+    if (!mounted) return;
+    Haptics.vibrate(HapticsType.warning);
+    RideAlertService.instance.playNotificationFeedback();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: Colors.blueAccent,
+        duration: const Duration(seconds: 7),
+        behavior: SnackBarBehavior.floating,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Destination modifiée par le client',
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              '$newAddress • Nouveau tarif : $priceLabel',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.white, fontSize: 13),
+            ),
+          ],
+        ),
+        action: newDest == null
+            ? null
+            : SnackBarAction(
+                label: 'GPS',
+                textColor: Colors.white,
+                onPressed: () {
+                  unawaited(
+                    NavigationService.launchPreferredNavigation(
+                      newDest.latitude,
+                      newDest.longitude,
+                    ),
+                  );
+                },
+              ),
+      ),
+    );
+  }
+
+  void _startWaitingTimer() {
+    _waitingTimer?.cancel();
     _waitingTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted) {
         timer.cancel();
@@ -308,17 +598,150 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     });
   }
 
+  void _onJeSuisArrive({bool autoTriggered = false}) {
+    if (_rideState == ActiveRideState.arrived) return;
+    final firstName = _clientFirstName();
+    setState(() {
+      _rideState = ActiveRideState.arrived;
+      _didAutoReturnPickup = true;
+      _waitingSeconds = 0;
+      _instruction = 'En attente de $firstName';
+      _subText = 'Au point de prise en charge';
+      _navigationIcon = Icons.hourglass_bottom;
+    });
+    // Update Firestore
+    DatabaseService().updateRideStatus(widget.rideId, 'arrived');
+    _startWaitingTimer();
+    if (autoTriggered && mounted) {
+      Haptics.vibrate(HapticsType.medium);
+      RideAlertService.instance.playNotificationFeedback();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Arrivé à proximité — en attente de $firstName'),
+          backgroundColor: context.info,
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
+  }
+
   Future<void> _onActionButtonPressed() async {
     if (_rideState == ActiveRideState.approaching ||
         _rideState == ActiveRideState.arrived) {
-      bool requirePinCode = false;
+      bool farPickupConfirmed = false;
+      final pickupPoint = _extractPoint(_liveRideData, pickup: true) ??
+          (_approachRoute.isNotEmpty ? _approachRoute.last : null);
+      if (_currentPosition != null && pickupPoint != null) {
+        final pickupMeters = const Distance()
+            .as(LengthUnit.Meter, _currentPosition!, pickupPoint)
+            .round();
+        if (pickupMeters > 200) {
+          final distLabel = pickupMeters >= 1000
+              ? '${(pickupMeters / 1000).toStringAsFixed(1)} km'
+              : '$pickupMeters m';
+          Haptics.vibrate(HapticsType.warning);
+          final confirmed = await showDialog<bool>(
+            context: context,
+            barrierDismissible: false,
+            builder: (ctx) => AlertDialog(
+              backgroundColor: context.surface,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+              ),
+              title: Row(
+                children: [
+                  const Icon(
+                    Icons.warning_amber_rounded,
+                    color: Colors.orange,
+                    size: 28,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Confirmation de démarrage',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 17,
+                        color: context.textPrimary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Vous êtes actuellement à $distLabel du point de prise en charge.',
+                    style: TextStyle(
+                      color: context.textPrimary,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 14,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Le passager est-il bien à bord ? Ce démarrage à distance sera enregistré pour éviter les erreurs ou abus.',
+                    style: TextStyle(
+                      color: context.textSecondary,
+                      fontSize: 13,
+                      height: 1.4,
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Annuler'),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: context.info,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text(
+                    'Oui, démarrer',
+                    style: TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ],
+            ),
+          );
+          if (confirmed != true || !mounted) {
+            if (mounted) setState(() => _swipeResetCounter++);
+            return;
+          }
+          farPickupConfirmed = true;
+        }
+      }
+
+      bool requirePinCode = widget.rideData['requirePinCode'] == true;
       try {
-        final settingsDoc = await FirebaseFirestore.instance
-            .collection('settings')
-            .doc('global')
-            .get();
-        if (settingsDoc.exists) {
-          requirePinCode = settingsDoc.data()?['requirePinCode'] ?? false;
+        if (!requirePinCode) {
+          final settingsDoc = await FirebaseFirestore.instance
+              .collection('settings')
+              .doc('global')
+              .get();
+          if (settingsDoc.exists &&
+              settingsDoc.data()?['requirePinCode'] == true) {
+            requirePinCode = true;
+          }
+        }
+        final uid = FirebaseAuth.instance.currentUser?.uid;
+        if (!requirePinCode && uid != null) {
+          final driverDoc = await FirebaseFirestore.instance
+              .collection('drivers')
+              .doc(uid)
+              .get();
+          if (driverDoc.data()?['requirePinCode'] == true) {
+            requirePinCode = true;
+          }
         }
       } catch (e) {
         debugPrint('Failed to fetch PIN setting: $e');
@@ -329,6 +752,7 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
         final enteredOtp = await _showOtpDialog();
         if (enteredOtp != otpCode) {
           if (mounted) {
+            setState(() => _swipeResetCounter++);
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(
                 content: Text('Code PIN incorrect ou annulé'),
@@ -342,19 +766,61 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
 
       Haptics.vibrate(HapticsType.success);
       _waitingTimer?.cancel();
+      final previousRideState = _rideState;
       // Driver starts the transit
       setState(() {
         _rideState = ActiveRideState.inTransit;
-        _instruction = 'Vers la destination';
-        _subText = 'Distance à vol d’oiseau';
+        _didAutoReturnDropoff = false;
+        _instruction = 'Dépose de ${_clientFirstName()}';
+        _subText = 'En route vers la destination';
         _navigationIcon = Icons.flag;
       });
       _fitRoute();
-      await DatabaseService().updateRideStatus(widget.rideId, 'in_progress');
+      try {
+        await DatabaseService().startRide(
+          widget.rideId,
+          driverLat: _currentPosition?.latitude,
+          driverLng: _currentPosition?.longitude,
+          farPickupConfirmed: farPickupConfirmed,
+        );
+        widget.onStarted?.call();
+        final dest = _extractPoint(_liveRideData, pickup: false) ??
+            (_transitRoute.isNotEmpty ? _transitRoute.last : null);
+        if (dest != null) {
+          await NavigationService.launchPreferredNavigation(
+            dest.latitude,
+            dest.longitude,
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          setState(() {
+            _rideState = previousRideState;
+            _swipeResetCounter++;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Impossible de démarrer la course : $e')),
+          );
+        }
+      }
     } else {
       // Ride completed
+      String? nextRideId;
+      bool safetyCheckRequired = false;
+      String? safetyCheckReason;
+      int? dropoffDistanceMeters;
       try {
-        await DatabaseService().completeRide(widget.rideId, _waitingSeconds);
+        final completion = await DatabaseService().completeRide(
+          widget.rideId,
+          _waitingSeconds,
+          driverLat: _currentPosition?.latitude,
+          driverLng: _currentPosition?.longitude,
+        );
+        nextRideId = completion['nextRideId'] as String?;
+        safetyCheckRequired = completion['safetyCheckRequired'] == true;
+        safetyCheckReason = completion['safetyCheckReason'] as String?;
+        dropoffDistanceMeters =
+            (completion['dropoffDistanceMeters'] as num?)?.toInt();
       } catch (e) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -366,22 +832,39 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
 
       _positionSub?.cancel();
       if (!mounted) return;
-      // Skip receipt and go directly to rating dialog
-      showModalBottomSheet(
-        context: context,
-        isScrollControlled: true,
-        backgroundColor: Colors.transparent,
-        isDismissible: false,
-        enableDrag: false,
-        builder: (ratingCtx) => RatingDialog(
+      widget.onCompleted?.call(nextRideId);
+
+      void openRating() {
+        if (!mounted) return;
+        showModalBottomSheet(
+          context: context,
+          isScrollControlled: true,
+          backgroundColor: Colors.transparent,
+          isDismissible: false,
+          enableDrag: false,
+          builder: (ratingCtx) => RatingDialog(
+            rideId: widget.rideId,
+            role: 'driver',
+            onSubmitted: () {
+              Navigator.pop(ratingCtx); // Close dialog
+              Navigator.of(context).pop(nextRideId);
+            },
+          ),
+        );
+      }
+
+      if (safetyCheckRequired) {
+        await SafetyCheckSheet.show(
+          context,
           rideId: widget.rideId,
           role: 'driver',
-          onSubmitted: () {
-            Navigator.pop(ratingCtx); // Close dialog
-            Navigator.of(context).popUntil((route) => route.isFirst);
-          },
-        ),
-      );
+          reason: safetyCheckReason,
+          dropoffDistanceMeters: dropoffDistanceMeters,
+          onDone: openRating,
+        );
+      } else {
+        openRating();
+      }
     }
   }
 
@@ -614,8 +1097,8 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     final topPadding = MediaQuery.of(context).padding.top;
 
     // Safe routing lists
-    final approachRoute = widget.approachRoute;
-    final transitRoute = widget.transitRoute;
+    final approachRoute = _approachRoute;
+    final transitRoute = _transitRoute;
 
     return PipWidget(
       pipChild: Scaffold(
@@ -635,131 +1118,219 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
             // ═══════ MAP ═══════
             _buildMap(context, isApproaching, approachRoute, transitRoute),
 
-            // ═══════ TOP NAVIGATION INSTRUCTIONS ═══════
-            // (Map moved to _buildMap)
+            // ═══════ TOP NAVIGATION INSTRUCTIONS & QUEUED BANNER ═══════
             Positioned(
               top: topPadding + 16,
               left: 16,
               right: 16,
-              child: Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: context.surface.withAlpha(context.isDark ? 240 : 255),
-                  borderRadius: BorderRadius.circular(AppTheme.radiusMd),
-                  border: Border.all(
-                    color: _isSpeeding
-                        ? Colors.red.withAlpha(120)
-                        : context.divider,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                      color: context.surface.withAlpha(context.isDark ? 240 : 255),
+                      borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                      border: Border.all(
+                        color: _isSpeeding
+                            ? Colors.red.withAlpha(120)
+                            : context.divider,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withAlpha(30),
+                          blurRadius: 30,
+                          offset: const Offset(0, 10),
+                        ),
+                      ],
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: _isSpeeding
+                                ? Colors.red.withAlpha(30)
+                                : isApproaching
+                                ? context.info.withAlpha(30)
+                                : context.primary.withAlpha(30),
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            _navigationIcon,
+                            color: _isSpeeding
+                                ? Colors.red
+                                : isApproaching
+                                ? context.info
+                                : context.primary,
+                            size: 28,
+                          ),
+                        ),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                _instruction,
+                                style: TextStyle(
+                                  color: context.textPrimary,
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 18,
+                                ),
+                              ),
+                              Text(
+                                _subText,
+                                style: TextStyle(
+                                  color: context.textSecondary,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        GestureDetector(
+                          onTap: () {
+                            final target = isApproaching
+                                ? (_extractPoint(widget.rideData, pickup: true) ??
+                                    (_approachRoute.isNotEmpty
+                                        ? _approachRoute.last
+                                        : null))
+                                : (_extractPoint(widget.rideData, pickup: false) ??
+                                    (_transitRoute.isNotEmpty
+                                        ? _transitRoute.last
+                                        : null));
+                            if (target != null) {
+                              NavigationService.openNavigationMenu(
+                                context,
+                                target.latitude,
+                                target.longitude,
+                              );
+                            }
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: Colors.blue.withAlpha(20),
+                              shape: BoxShape.circle,
+                              border: Border.all(color: Colors.blue.withAlpha(50)),
+                            ),
+                            child: const Icon(
+                              Icons.navigation,
+                              color: Colors.blue,
+                              size: 24,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _isSpeeding
+                                ? Colors.red.withAlpha(20)
+                                : context.primary.withAlpha(20),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: _isSpeeding ? Colors.red : context.primary,
+                              width: 1,
+                            ),
+                          ),
+                          child: Text(
+                            _distanceRemaining,
+                            style: TextStyle(
+                              color: _isSpeeding ? Colors.red : context.primary,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withAlpha(30),
-                      blurRadius: 30,
-                      offset: const Offset(0, 10),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: _isSpeeding
-                            ? Colors.red.withAlpha(30)
-                            : isApproaching
-                            ? context.info.withAlpha(30)
-                            : context.primary.withAlpha(30),
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(
-                        _navigationIcon,
-                        color: _isSpeeding
-                            ? Colors.red
-                            : isApproaching
-                            ? context.info
-                            : context.primary,
-                        size: 28,
-                      ),
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            _instruction,
-                            style: TextStyle(
-                              color: context.textPrimary,
-                              fontWeight: FontWeight.w900,
-                              fontSize: 18,
+                  if (widget.queuedRideListenable != null)
+                    ValueListenableBuilder<Map<String, dynamic>?>(
+                      valueListenable: widget.queuedRideListenable!,
+                      builder: (context, queuedRide, child) {
+                        if (queuedRide == null &&
+                            _rideState != ActiveRideState.inTransit) {
+                          return const SizedBox.shrink();
+                        }
+                        final pickup = queuedRide?['pickup'];
+                        final pickupAddress = queuedRide == null
+                            ? 'Vous pouvez accepter une course suivante.'
+                            : pickup is Map
+                                ? pickup['address']?.toString() ??
+                                    'Prochaine prise en charge'
+                                : queuedRide['pickupAddress']?.toString() ??
+                                    'Prochaine prise en charge';
+                        return Padding(
+                          padding: const EdgeInsets.only(top: 10),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 12,
+                            ),
+                            decoration: BoxDecoration(
+                              color: context.surface.withAlpha(245),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: context.online.withAlpha(100)),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withAlpha(25),
+                                  blurRadius: 16,
+                                  offset: const Offset(0, 5),
+                                ),
+                              ],
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  queuedRide == null ? Icons.radar : Icons.event_available,
+                                  color: context.online,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        queuedRide == null
+                                            ? 'Prêt à recevoir une course'
+                                            : 'Prochaine course acceptée',
+                                        style: TextStyle(
+                                          color: context.textPrimary,
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        pickupAddress,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: context.textSecondary,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                          Text(
-                            _subText,
-                            style: TextStyle(
-                              color: context.textSecondary,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    GestureDetector(
-                      onTap: () {
-                        final target = isApproaching
-                            ? widget.approachRoute.last
-                            : widget.transitRoute.last;
-                        NavigationService.openNavigationMenu(
-                          context,
-                          target.latitude,
-                          target.longitude,
                         );
                       },
-                      child: Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: Colors.blue.withAlpha(20),
-                          shape: BoxShape.circle,
-                          border: Border.all(color: Colors.blue.withAlpha(50)),
-                        ),
-                        child: const Icon(
-                          Icons.navigation,
-                          color: Colors.blue,
-                          size: 24,
-                        ),
-                      ),
                     ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: _isSpeeding
-                            ? Colors.red.withAlpha(20)
-                            : context.primary.withAlpha(20),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: _isSpeeding ? Colors.red : context.primary,
-                          width: 1,
-                        ),
-                      ),
-                      child: Text(
-                        _distanceRemaining,
-                        style: TextStyle(
-                          color: _isSpeeding ? Colors.red : context.primary,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+                ],
               ),
             ),
             // ═══════ SPEEDOMETER ═══════
@@ -1192,6 +1763,48 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                         ),
                       ),
 
+                      // Drop-off banner when in transit
+                      if (_rideState == ActiveRideState.inTransit) ...[
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 14),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: context.info.withAlpha(20),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: context.info.withAlpha(70),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.flag, color: context.info, size: 18),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Dépose de ${_clientFirstName()}',
+                                  style: TextStyle(
+                                    color: context.textPrimary,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                _distanceRemaining,
+                                style: TextStyle(
+                                  color: context.info,
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+
                       // Client Details
                       Row(
                         children: [
@@ -1383,9 +1996,9 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                               iconColor: context.primary,
                               title: 'Arrivée',
                               subtitle: AddressUtils.formatAddress(
-                                widget.rideData['destination']?['address'] ??
-                                    widget.rideData['destinationAddress'] ??
-                                    widget.rideData['dropoff']?['address'],
+                                _liveRideData['destination']?['address'] ??
+                                    _liveRideData['destinationAddress'] ??
+                                    _liveRideData['dropoff']?['address'],
                               ),
                               isLast: true,
                             ),
@@ -1523,7 +2136,7 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                       // Action Button
                       if (isApproaching || _isExpanded) ...[
                         SwipeToConfirm(
-                          key: ValueKey(_rideState),
+                          key: ValueKey('${_rideState}_$_swipeResetCounter'),
                           text: isApproaching
                               ? 'DÉMARRER LA COURSE'
                               : 'TERMINER LA COURSE',
@@ -1557,6 +2170,8 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                                   ? '${fee.toInt()} €'
                                   : '${fee.toStringAsFixed(2)} €';
                               if (!context.mounted) return;
+                              final isCashRide =
+                                  _liveRideData['paymentMethod'] == 'Espèces';
                               final bool? chargeFee = await showDialog<bool>(
                                 context: context,
                                 builder: (ctx) => AlertDialog(
@@ -1572,7 +2187,9 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                                     ),
                                   ),
                                   content: Text(
-                                    "Le client ne s'est pas présenté après 5 minutes d'attente.\n\nVoulez-vous lui facturer des frais d'annulation de $feeLabel ?",
+                                    isCashRide
+                                        ? "Le client ne s'est pas présenté après 5 minutes d'attente.\n\nCourse en espèces : les frais de $feeLabel seront enregistrés en dette sur le compte du client."
+                                        : "Le client ne s'est pas présenté après 5 minutes d'attente.\n\nVoulez-vous lui facturer des frais d'annulation de $feeLabel ?",
                                     style: const TextStyle(fontSize: 14),
                                   ),
                                   actions: [
@@ -1635,12 +2252,14 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                                 isScrollControlled: true,
                                 builder: (context) => const CancelReasonDialog(
                                   reasons: [
-                                    "Le client ne s'est pas présenté",
-                                    "Le client a trop de bagages/passagers",
-                                    "Le client n'a pas de siège auto",
-                                    "Zone difficile d'accès",
-                                    "Problème technique avec le véhicule",
-                                    "Aucun motif ci-dessus",
+                                    'Course acceptée par erreur',
+                                    'Problème d\'itinéraire de prise en charge',
+                                    'Mauvaise direction empruntée',
+                                    'La prise en charge n\'en vaut pas la peine',
+                                    'Prise en charge non sécurisée',
+                                    'Problème de véhicule',
+                                    'Passager introuvable',
+                                    'Autres problèmes',
                                   ],
                                 ),
                               );

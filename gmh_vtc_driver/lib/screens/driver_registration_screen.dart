@@ -10,6 +10,8 @@ import '../services/database_service.dart';
 import '../services/storage_service.dart';
 import 'driver_home_screen.dart';
 import 'legal_screen.dart';
+import 'pending_approval_screen.dart';
+import 'stripe_payout_setup_screen.dart';
 import '../widgets/premium_button.dart';
 import '../widgets/premium_card.dart';
 import '../widgets/premium_text_field.dart';
@@ -341,6 +343,7 @@ class _DriverRegistrationScreenState extends State<DriverRegistrationScreen> {
           'vtcCardNumber': _vtcCardController.text.trim(),
           'approved': false,
           'status': driverStatus,
+          'vehicleCategories': ['Éco'],
           'profileCompleted': false,
           'createdAt': FieldValue.serverTimestamp(),
           'updatedAt': FieldValue.serverTimestamp(),
@@ -378,6 +381,10 @@ class _DriverRegistrationScreenState extends State<DriverRegistrationScreen> {
         'documents': uploadedUrls,
         'vehicleDetails': vehicleInfo,
         'vehicle': '${vehicleInfo['brand']} ${vehicleInfo['model']}',
+        if (existingDriverData?['vehicleCategories'] == null ||
+            (existingDriverData?['vehicleCategories'] is List &&
+                (existingDriverData!['vehicleCategories'] as List).isEmpty))
+          'vehicleCategories': ['Éco'],
         'cguAccepted': _acceptCGU,
         'status': driverStatus,
         'hasCompletedOnboarding': true,
@@ -388,7 +395,13 @@ class _DriverRegistrationScreenState extends State<DriverRegistrationScreen> {
       if (mounted) {
         Navigator.pushReplacement(
           context,
-          MaterialPageRoute(builder: (_) => const DriverHomeScreen()),
+          MaterialPageRoute(
+            builder: (_) => StripePayoutSetupScreen(
+              nextScreen: driverStatus == 'approved'
+                  ? const DriverHomeScreen()
+                  : const PendingApprovalScreen(),
+            ),
+          ),
         );
       }
     } catch (e) {
@@ -674,10 +687,10 @@ class _DriverRegistrationScreenState extends State<DriverRegistrationScreen> {
                         'id_placeholder.png',
                       ),
                       _buildDocUploader(
-                        'Photo de profil',
+                        'Selfie photo clair (visage découvert, sans lunettes)',
                         'photo',
                         'id_placeholder.png',
-                      ), // Should be face
+                      ),
                       _buildDocUploader(
                         'Carte VTC (Recto)',
                         'vtc_recto',
@@ -781,6 +794,35 @@ class _DriverRegistrationScreenState extends State<DriverRegistrationScreen> {
                             Expanded(
                               child: Text(
                                 'Vos documents seront vérifiés par notre équipe. L\'activation de votre compte peut prendre jusqu\'à 48h.',
+                                style: TextStyle(
+                                  color: context.textPrimary,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: Colors.blueAccent.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: Colors.blueAccent.withValues(alpha: 0.4),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.account_balance_outlined,
+                              color: Colors.blueAccent,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                'Étape suivante : vous renseignerez votre RIB directement sur la page sécurisée Stripe pour recevoir vos futurs versements.',
                                 style: TextStyle(
                                   color: context.textPrimary,
                                   fontSize: 13,

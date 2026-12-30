@@ -39,9 +39,9 @@ service cloud.firestore {
     function driverCanServeRide(ride) {
       let profile = get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data;
       return exists(/databases/$(database)/documents/drivers/$(request.auth.uid))
-        && ride.get('vehicleType', '') is string
+        && ride.vehicleType is string
         && profile.get('vehicleCategories', []) is list
-        && ride.get('vehicleType', '') in profile.get('vehicleCategories', []);
+        && ride.vehicleType in profile.get('vehicleCategories', []);
     }
 
     function rideDoc(rideId) {
@@ -60,7 +60,8 @@ service cloud.firestore {
     function isSafeUserUpdate() {
       return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
         'role', 'admin', 'isAdmin', 'approved', 'status', 'uid',
-        'stripeAccountId', 'documents', 'driverId', 'averageRating', 'ratingCount'
+        'stripeAccountId', 'documents', 'driverId', 'averageRating', 'ratingCount',
+        'unpaidDebtCents', 'unpaidDebtUpdatedAt'
       ]);
     }
 
@@ -74,17 +75,15 @@ service cloud.firestore {
           && resource.data.status == 'scheduled')
         || (isApprovedDriver()
           && driverCanServeRide(resource.data)
-          && resource.data.status == 'pending'
-          && (resource.data.targetDriverId == request.auth.uid
-            || resource.data.targetDriverId == null))
+          && resource.data.status == 'pending')
       ));
     }
 
     function isDriverRideUpdate() {
       let driverCanSeeOffer = isApprovedDriver() && driverCanServeRide(resource.data) && (
-        resource.data.targetDriverId == request.auth.uid
+        resource.data.get('targetDriverId', null) == request.auth.uid
         || request.auth.uid in resource.data.get('proposedDrivers', [])
-        || resource.data.targetDriverId == null
+        || resource.data.get('targetDriverId', null) == null
       );
       let driverOwnsRide = resource.data.driverId == request.auth.uid;
       let changed = request.resource.data.diff(resource.data).affectedKeys();
@@ -92,20 +91,20 @@ service cloud.firestore {
         'status', 'driverId', 'driverName', 'driverRatingDisplay',
         'requirePinCode', 'driverLat', 'driverLng', 'declinedDrivers',
         'driverCancelReason', 'cancelReason', 'cancelledBy', 'cancelledAt',
-        'driverRating', 'driverFeedback', 'tipThanked', 'updatedAt', 'cancellationFee',
+        'driverRating', 'driverFeedback', 'tipThanked', 'updatedAt',
         'targetDriverId'
       ];
       let statusChangeAllowed =
         (resource.data.status == 'pending'
           && request.resource.data.status == 'accepted'
-          && request.resource.data.driverId == request.auth.uid
-          && driverCanSeeOffer)
-        || (driverOwnsRide
-          && resource.data.status == 'accepted'
-          && request.resource.data.status == 'arrived')
+          && driverCanSeeOffer
+          && request.resource.data.get('driverId', null) == request.auth.uid)
         || (driverOwnsRide
           && resource.data.status == 'arrived'
           && request.resource.data.status == 'in_progress')
+        || (driverOwnsRide
+          && resource.data.status == 'accepted'
+          && request.resource.data.status == 'arrived')
         || (driverOwnsRide
           && resource.data.status in ['accepted', 'arrived']
           && request.resource.data.status in ['pending', 'cancelled'])
@@ -232,23 +231,33 @@ service cloud.firestore {
       allow create: if isAdmin() || (isOwner(driverId)
         && request.resource.data.get('role', 'driver') == 'driver'
         && request.resource.data.get('approved', false) == false
-        && request.resource.data.get('status', 'pending_approval') == 'pending_approval'
+        && request.resource.data.get('status', 'pending_approval') in ['pending_approval', 'pending']
         && !request.resource.data.keys().hasAny([
           'stripeAccountId', 'isAdmin', 'admin', 'rating', 'ratingCount'
         ]));
       allow update: if isAdmin() || (isOwner(driverId)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'email', 'firstName', 'lastName', 'phone', 'vtcCardNumber', 'bio',
+          'email', 'role', 'firstName', 'lastName', 'phone', 'vtcCardNumber', 'bio',
           'languages', 'workingZone', 'seniority', 'vehicle', 'bannerPreset',
           'profileCompleted', 'hasCompletedOnboarding', 'cguAccepted',
           'cguAcceptedAt', 'documents', 'vehicleDetails', 'fcmToken',
-          'lastLogin', 'status', 'updatedAt'
+          'fcmTokenUpdatedAt', 'lastLogin', 'status', 'updatedAt',
+          'ridePreferences', 'destinationFilter', 'emergencyContacts',
+          'requirePinCode', 'referralCode', 'referredByCode',
+          'lastSelfieCheckAt', 'nextSelfieCheckDueAt', 'vehicleCategories'
         ])
-        && request.resource.data.role == resource.data.role
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['vehicleCategories'])
+          || (resource.data.get('status', 'pending_approval') in ['pending_approval', 'pending']
+            && resource.data.get('vehicleCategories', []).size() == 0
+            && request.resource.data.vehicleCategories == ['Éco']))
+        && resource.data.get('role', 'driver') == 'driver'
+        && request.resource.data.get('role', 'driver') == 'driver'
         && request.resource.data.get('approved', false) == resource.data.get('approved', false)
-        && request.resource.data.get('status', 'pending_approval') in [
-          resource.data.get('status', 'pending_approval'), 'pending_approval'
-        ]);
+        && (
+          request.resource.data.get('status', 'pending_approval') == resource.data.get('status', 'pending_approval')
+          || (resource.data.get('status', 'pending_approval') in ['pending_approval', 'pending']
+            && request.resource.data.get('status', 'pending_approval') in ['pending_approval', 'pending'])
+        ));
       allow delete: if isAdmin() || isOwner(driverId);
 
       match /notifications/{notificationId} {
@@ -272,6 +281,16 @@ service cloud.firestore {
           && rideDoc(request.resource.data.rideId).driverId == driverId);
         allow update, delete: if isAdmin() || isOwner(driverId);
       }
+      match /vehicles/{vehicleId} {
+        allow read: if isAdmin() || isOwner(driverId);
+        allow create: if isAdmin() || (isOwner(driverId)
+          && request.resource.data.get('status', 'pending') == 'pending');
+        allow update: if isAdmin() || (isOwner(driverId)
+          && resource.data.get('status', 'pending') == 'pending'
+          && request.resource.data.get('status', 'pending') == 'pending'
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['category', 'reviewedAt', 'reviewedBy']));
+        allow delete: if isAdmin() || isOwner(driverId);
+      }
       match /{subcollection}/{documentId} {
         allow read, write: if isAdmin() || isOwner(driverId);
       }
@@ -282,12 +301,14 @@ service cloud.firestore {
       allow create: if isAdmin() || (isOwner(driverId)
         && request.resource.data.keys().hasOnly([
           'firstName', 'lastName', 'bio', 'languages', 'workingZone',
-          'seniority', 'vehicle', 'bannerPreset', 'updatedAt'
+          'seniority', 'vehicle', 'bannerPreset', 'updatedAt',
+          'ridePreferences', 'destinationFilter'
         ]));
       allow update: if isAdmin() || (isOwner(driverId)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'firstName', 'lastName', 'bio', 'languages', 'workingZone',
-          'seniority', 'vehicle', 'bannerPreset', 'updatedAt'
+          'seniority', 'vehicle', 'bannerPreset', 'updatedAt',
+          'ridePreferences', 'destinationFilter'
         ]));
       allow delete: if isAdmin() || isOwner(driverId);
     }
@@ -298,9 +319,17 @@ service cloud.firestore {
         && isApprovedDriver()
         && request.resource.data.driverId == driverId
         && request.resource.data.keys().hasOnly([
-          'driverId', 'latitude', 'longitude', 'updatedAt', 'vehicleType'
+          'driverId', 'latitude', 'longitude', 'updatedAt', 'vehicleType',
+          'vehicleCategories'
         ]));
       allow delete: if isAdmin() || isOwner(driverId);
+    }
+
+    // Dispatch reservations are changed only by trusted server functions.
+    match /driver_dispatch/{driverId} {
+      allow get: if isAdmin() || isOwner(driverId);
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
     }
 
     match /rides/{rideId} {
@@ -352,6 +381,8 @@ service cloud.firestore {
             || (resource.data.status == 'pending'
               && (request.resource.data.get('targetDriverId', null) == null
                 || exists(/databases/$(database)/documents/drivers/$(request.resource.data.targetDriverId)))))
+          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['cancelledBy'])
+            || request.resource.data.get('cancelledBy', 'client') == 'client')
           && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['tipAmount'])
             || (request.resource.data.tipAmount is number
               && request.resource.data.tipAmount >= 0
@@ -364,7 +395,12 @@ service cloud.firestore {
         allow create: if isAdmin() || (isRideParticipant(rideId)
           && request.resource.data.keys().hasOnly(['text', 'senderRole', 'senderName', 'createdAt', 'status'])
           && request.resource.data.text is string
-          && request.resource.data.text.size() <= 2000);
+          && request.resource.data.text.size() <= 2000
+          && (
+            (request.resource.data.senderRole == 'client' && rideDoc(rideId).clientId == request.auth.uid)
+            || (request.resource.data.senderRole == 'driver'
+              && (rideDoc(rideId).driverId == request.auth.uid || rideDoc(rideId).acceptedByDriverId == request.auth.uid))
+          ));
         allow update: if isAdmin() || (isRideParticipant(rideId)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']));
         allow delete: if isAdmin();
@@ -429,6 +465,10 @@ service cloud.firestore {
 
     match /notifications/{notificationId} {
       allow read, write: if isAdmin();
+    }
+
+    match /{path=**}/vehicles/{vehicleId} {
+      allow read: if isAdmin();
     }
 
     match /audit_logs/{logId} {

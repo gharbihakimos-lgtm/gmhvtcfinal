@@ -5,12 +5,15 @@ const { setGlobalOptions } = require("firebase-functions/v2");
 const { defineSecret } = require("firebase-functions/params");
 const { createRideQuote: buildQuote, requireQuote, routeGeometry } = require("./quotes");
 const { releaseCheckout } = require("./webCheckoutRelease");
+const {
+  canReceiveRideOffer: canDispatchReceiveRideOffer,
+  getRideAcceptanceMode,
+} = require("./driverDispatch");
 const admin = require("firebase-admin");
-const nodemailer = require("nodemailer");
 const stripeSecretKey = defineSecret("STRIPE_SECRET_KEY");
 const contactEmail = 'contact@gmhvtc.fr';
 const hostingerEmailPassword = defineSecret("HOSTINGER_EMAIL_PASSWORD");
-const createContactMailer = () => nodemailer.createTransport({
+const createContactMailer = () => require("nodemailer").createTransport({
   host: 'smtp.hostinger.com',
   port: 465,
   secure: true,
@@ -46,6 +49,20 @@ admin.initializeApp();
 const isRecentLocation = (location) =>
   typeof location.updatedAt?.toMillis === "function" &&
   Date.now() - location.updatedAt.toMillis() <= 90000;
+
+async function canReceiveRideOffer(db, driverId) {
+  const dispatchSnapshot = await db.collection("driver_dispatch").doc(driverId).get();
+  if (!dispatchSnapshot.exists) return true;
+
+  const dispatch = dispatchSnapshot.data() || {};
+  const activeRideSnapshot = dispatch.activeRideId
+    ? await db.collection("rides").doc(dispatch.activeRideId).get()
+    : null;
+  return canDispatchReceiveRideOffer(
+    dispatch,
+    activeRideSnapshot?.exists ? activeRideSnapshot.data() : null,
+  );
+}
 
 const INVALID_FCM_CODES = new Set([
   "messaging/registration-token-not-registered",
@@ -132,6 +149,78 @@ async function sendFcmNotification({ tokenEntries, title, body, data = {} }) {
   return { sent, failed };
 }
 
+function formatAddressShort(address, fallback = "") {
+  if (!address || typeof address !== "string" || !address.trim()) return fallback;
+  const parts = address.split(",").map((p) => p.trim()).filter(Boolean);
+  while (parts.length > 0 && parts[parts.length - 1].toLowerCase() === "france") parts.pop();
+  if (parts.length === 0) return fallback;
+  if (parts.length === 1) return parts[0];
+  if (parts.length === 2 && /^\d{5}\s+.+$/.test(parts[1])) return `${parts[0]}, ${parts[1]}`;
+
+  const houseRe = /^\d+[a-zA-Z]?(?:\s*(?:bis|ter|quater))?$/i;
+  const streetTypeRe = /^(?:rue|avenue|av\.?|boulevard|bd\.?|place|pl\.?|impasse|all[eé]e|cours|quai|chemin|route|rte\.?|square|sq\.?|passage|mail|voie|ruelle|faubourg|esplanade|promenade|parvis|rond[- ]point|chauss[eé]e|grande[- ]rue|cit[eé]|r[eé]sidence|lotissement|traverse|sentier|villa|cour|venelle|pont|carrefour|rocade|autoroute)\b/i;
+  const leadHouseStreetRe = /^\d+[a-zA-Z]?(?:\s*(?:bis|ter|quater))?\s+(?:rue|avenue|av\.?|boulevard|bd\.?|place|pl\.?|impasse|all[eé]e|cours|quai|chemin|route|rte\.?|square|sq\.?|passage|mail|voie|ruelle|faubourg|esplanade|promenade|parvis|rond[- ]point|chauss[eé]e|grande[- ]rue|cit[eé]|r[eé]sidence|lotissement|traverse|sentier|villa|cour|venelle|pont|carrefour|rocade|autoroute)\b/i;
+
+  let zip = "";
+  let city = "";
+  let zipIndex = -1;
+  for (let i = parts.length - 1; i >= 0; i--) {
+    if (/^\d{5}$/.test(parts[i])) {
+      zip = parts[i];
+      zipIndex = i;
+      break;
+    }
+    const embedded = parts[i].match(/^(\d{5})\s+(.+)$/);
+    if (embedded) {
+      zip = embedded[1];
+      city = embedded[2].trim();
+      zipIndex = i;
+      break;
+    }
+  }
+
+  let street = parts[0];
+  let streetEndIndex = 1;
+  if (parts.length >= 2 && houseRe.test(parts[0])) {
+    street = `${parts[0]} ${parts[1]}`;
+    streetEndIndex = 2;
+  } else if (parts.length >= 3 && houseRe.test(parts[1]) && streetTypeRe.test(parts[2])) {
+    street = `${parts[1]} ${parts[2]}`;
+    streetEndIndex = 3;
+  } else if (
+    parts.length >= 2 &&
+    !streetTypeRe.test(parts[0]) &&
+    !leadHouseStreetRe.test(parts[0]) &&
+    (streetTypeRe.test(parts[1]) || leadHouseStreetRe.test(parts[1]))
+  ) {
+    street = parts[1];
+    streetEndIndex = 2;
+  }
+
+  if (zip && !city) {
+    if (zipIndex >= 4 && parts[zipIndex - 1].toLowerCase().includes("france")) {
+      city = parts[zipIndex - 4];
+      if (city.toLowerCase().includes("arrondissement") && zipIndex >= 3 && parts[zipIndex - 3]) {
+        city = parts[zipIndex - 3];
+      }
+    } else if (zipIndex >= 1 && parts[zipIndex - 1].toLowerCase().includes("france") && zipIndex > streetEndIndex) {
+      for (let i = zipIndex - 2; i >= streetEndIndex; i--) {
+        if (parts[i]) {
+          city = parts[i];
+          break;
+        }
+      }
+    } else if (zipIndex > streetEndIndex) {
+      city = parts[zipIndex - 1];
+    }
+  }
+
+  if (city && city.toLowerCase() === street.toLowerCase()) city = "";
+  const cityPart = [zip, city].filter(Boolean).join(" ").trim();
+  if (cityPart) return `${street}, ${cityPart}`;
+  return parts.length <= 2 ? parts.join(", ") : street;
+}
+
 async function notifyPendingRide(rideId, ride) {
   if (!ride || ride.status !== "pending") return null;
 
@@ -139,11 +228,20 @@ async function notifyPendingRide(rideId, ride) {
   const isCompatible = (profile) => profile.status === "approved"
     && Array.isArray(profile.vehicleCategories)
     && profile.vehicleCategories.includes(ride.vehicleType);
+  const isProposedTo = (driverId) => !Array.isArray(ride.proposedDrivers)
+    || ride.proposedDrivers.length === 0
+    || ride.proposedDrivers.includes(driverId)
+    || ride.targetDriverId === driverId;
+  const hasNotDeclined = (driverId) => !Array.isArray(ride.declinedDrivers)
+    || !ride.declinedDrivers.includes(driverId);
 
   const db = admin.firestore();
   if (ride.targetDriverId) {
     const driverDoc = await db.collection("drivers").doc(ride.targetDriverId).get();
-    if (driverDoc.exists && isCompatible(driverDoc.data()) && driverDoc.data().fcmToken) {
+    if (driverDoc.exists && isCompatible(driverDoc.data()) && driverDoc.data().fcmToken
+        && isProposedTo(driverDoc.id)
+        && hasNotDeclined(driverDoc.id)
+        && await canReceiveRideOffer(db, driverDoc.id)) {
       tokenEntries.push({
         collection: "drivers",
         docId: driverDoc.id,
@@ -156,7 +254,10 @@ async function notifyPendingRide(rideId, ride) {
       if (!isRecentLocation(locDoc.data())) continue;
       const driverId = locDoc.data().driverId || locDoc.id;
       const driverDoc = await db.collection("drivers").doc(driverId).get();
-      if (driverDoc.exists && isCompatible(driverDoc.data()) && driverDoc.data().fcmToken) {
+      if (driverDoc.exists && isCompatible(driverDoc.data()) && driverDoc.data().fcmToken
+          && isProposedTo(driverId)
+          && hasNotDeclined(driverId)
+          && await canReceiveRideOffer(db, driverId)) {
         tokenEntries.push({
           collection: "drivers",
           docId: driverDoc.id,
@@ -171,8 +272,8 @@ async function notifyPendingRide(rideId, ride) {
     return null;
   }
 
-  const pickup = ride.pickup?.address || ride.pickupAddress || "Départ";
-  const dest = ride.destination?.address || ride.dropoff?.address || ride.destinationAddress || "Arrivée";
+  const pickup = formatAddressShort(ride.pickup?.address || ride.pickupAddress, "Départ");
+  const dest = formatAddressShort(ride.destination?.address || ride.dropoff?.address || ride.destinationAddress, "Arrivée");
   const priceText = Number.isFinite(Number(ride.price)) ? ` · ${Number(ride.price).toFixed(2)} €` : "";
 
   await sendFcmNotification({
@@ -219,21 +320,35 @@ exports.notifyRideStatusChange = onDocumentUpdated("rides/{rideId}", async (even
     return null;
   }
 
-  if (before.status === after.status || !after.clientId) return null;
+  const queuedRideReleased = before.status === "accepted"
+    && after.status === "accepted"
+    && before.driverIsFinishingRide === true
+    && after.driverIsFinishingRide === false;
+  if ((before.status === after.status && !queuedRideReleased) || !after.clientId) return null;
 
   let title = "";
   let body = "";
   let type = "";
 
-  if (after.status === "accepted" && before.status !== "accepted") {
+  if (queuedRideReleased) {
+    title = "Votre chauffeur arrive";
+    body = `${after.driverName || "Votre chauffeur"} a terminé sa course et se dirige vers vous.`;
+    type = "driver_en_route";
+  } else if (after.status === "accepted" && before.status !== "accepted") {
     title = "Chauffeur trouvé !";
-    body = `${after.driverName || "Votre chauffeur"} est en route vers votre point de départ.`;
+    body = after.driverIsFinishingRide === true
+      ? `${after.driverName || "Votre chauffeur"} termine sa course en cours avant de venir vous chercher.`
+      : `${after.driverName || "Votre chauffeur"} est en route vers votre point de départ.`;
     type = "ride_accepted";
-  } else if (after.status === "arrived") {
+  } else if (after.status === "arrived" && before.status !== "arrived") {
     title = "Votre chauffeur est arrivé";
     body = `${after.driverName || "Votre chauffeur"} vous attend au point de prise en charge.`;
     type = "driver_arrived";
-  } else if (after.status === "completed") {
+  } else if (after.status === "in_progress" && before.status !== "in_progress") {
+    title = "Course démarrée !";
+    body = `En route vers votre destination avec ${after.driverName || "votre chauffeur"}. Bon voyage !`;
+    type = "ride_started";
+  } else if (after.status === "completed" && before.status !== "completed") {
     const price = Number(after.finalPrice ?? after.price);
     const amountStr = Number.isFinite(price) ? ` (${price.toFixed(2)} €)` : "";
     title = "Course terminée";
@@ -260,6 +375,75 @@ exports.notifyRideStatusChange = onDocumentUpdated("rides/{rideId}", async (even
       data: { type, rideId },
     });
   }
+  return null;
+});
+
+exports.cleanupDriverDispatchOnRideCancellation = onDocumentUpdated("rides/{rideId}", async (event) => {
+  const before = event.data?.before.data();
+  const after = event.data?.after.data();
+  if (!before || !after || before.status === "cancelled" || after.status !== "cancelled") {
+    return null;
+  }
+
+  const driverId = after.driverId;
+  if (typeof driverId !== "string" || !driverId) return null;
+
+  const db = admin.firestore();
+  const rideId = event.params.rideId;
+  const dispatchRef = db.collection("driver_dispatch").doc(driverId);
+  await db.runTransaction(async (transaction) => {
+    const dispatchSnapshot = await transaction.get(dispatchRef);
+    if (!dispatchSnapshot.exists) return;
+    const dispatch = dispatchSnapshot.data();
+    const isActiveRide = dispatch.activeRideId === rideId;
+    const isQueuedRide = dispatch.queuedRideId === rideId;
+    if (!isActiveRide && !isQueuedRide) return;
+
+    let activeRideSnapshot = null;
+    let queuedRideSnapshot = null;
+    if (dispatch.activeRideId && dispatch.activeRideId !== rideId) {
+      activeRideSnapshot = await transaction.get(
+        db.collection("rides").doc(dispatch.activeRideId),
+      );
+    }
+    if (isActiveRide && dispatch.queuedRideId) {
+      queuedRideSnapshot = await transaction.get(
+        db.collection("rides").doc(dispatch.queuedRideId),
+      );
+    }
+
+    if (queuedRideSnapshot?.exists) {
+      const queuedRide = queuedRideSnapshot.data();
+      if (queuedRide.status === "accepted" && queuedRide.driverId === driverId) {
+        transaction.update(queuedRideSnapshot.ref, {
+          status: "pending",
+          driverId: admin.firestore.FieldValue.delete(),
+          driverName: admin.firestore.FieldValue.delete(),
+          driverRatingDisplay: admin.firestore.FieldValue.delete(),
+          requirePinCode: admin.firestore.FieldValue.delete(),
+          driverIsFinishingRide: false,
+          queuedForRideId: admin.firestore.FieldValue.delete(),
+          targetDriverId: null,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+      }
+    }
+
+    const activeStatus = activeRideSnapshot?.exists
+      ? activeRideSnapshot.data().status
+      : null;
+    const activeRideIsFinished = !activeStatus ||
+      ["completed", "cancelled"].includes(activeStatus);
+    transaction.set(dispatchRef, {
+      activeRideId: isActiveRide || activeRideIsFinished ? null : dispatch.activeRideId,
+      queuedRideId: isActiveRide || isQueuedRide ? null : (dispatch.queuedRideId || null),
+      availabilityStatus: isActiveRide || activeRideIsFinished
+        ? "online"
+        : (activeStatus === "in_progress" ? "ready_for_next_ride" : "busy_to_pickup"),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true });
+  });
+
   return null;
 });
 
@@ -355,7 +539,7 @@ exports.createRideQuote = onCall({}, async (request) => {
   }
 });
 
-exports.createPaymentIntent = onCall({ secrets: [stripeSecretKey] }, async (request) => {
+exports.createPaymentIntent = onCall({ secrets: [stripeSecretKey], invoker: 'public' }, async (request) => {
   const data = request.data;
   const auth = request.auth;
 
@@ -399,7 +583,7 @@ exports.createPaymentIntent = onCall({ secrets: [stripeSecretKey] }, async (requ
       metadata: { userId: customerId },
     });
     const ephemeralKey = await stripe.ephemeralKeys.create(
-      { customer: customer.id }, { api_version: '2023-10-16' },
+      { customer: customer.id }, { apiVersion: '2023-10-16' },
     );
 
     return {
@@ -434,7 +618,7 @@ function resolveWebReturnBase(rawUrl) {
   return 'https://gmh-vtc-498613.web.app/client/';
 }
 
-exports.createWebCheckoutSession = onCall({ secrets: [stripeSecretKey] }, async (request) => {
+exports.createWebCheckoutSession = onCall({ secrets: [stripeSecretKey], invoker: 'public' }, async (request) => {
   const auth = request.auth;
   if (!auth) {
     throw new HttpsError('unauthenticated', 'Authentication is required.');
@@ -532,7 +716,7 @@ exports.createWebCheckoutSession = onCall({ secrets: [stripeSecretKey] }, async 
   }
 });
 
-exports.releaseWebCheckoutPayment = onCall({ secrets: [stripeSecretKey] }, async (request) => {
+exports.releaseWebCheckoutPayment = onCall({ secrets: [stripeSecretKey], invoker: 'public' }, async (request) => {
   if (!request.auth) {
     throw new HttpsError('unauthenticated', 'Authentication is required.');
   }
@@ -546,7 +730,10 @@ exports.releaseWebCheckoutPayment = onCall({ secrets: [stripeSecretKey] }, async
 
 // Filet de sécurité : libère les paiements dont la course n'a jamais été
 // créée (app fermée, erreur réseau, échec d'écriture).
-exports.releaseOrphanCheckoutAttempts = onSchedule('every 10 minutes', async () => {
+exports.releaseOrphanCheckoutAttempts = onSchedule({
+  schedule: 'every 10 minutes',
+  secrets: [stripeSecretKey],
+}, async () => {
   const db = admin.firestore();
   const cutoff = new Date(Date.now() - 30 * 60 * 1000);
   const snap = await db.collection('checkoutAttempts')
@@ -641,7 +828,41 @@ exports.releaseOrphanCheckoutAttempts = onSchedule('every 10 minutes', async () 
   }
 });
 
-exports.verifyWebCheckoutSession = onCall({ secrets: [stripeSecretKey] }, async (request) => {
+// Automatically cancel abandoned/unanswered pending rides after 15 minutes
+// so they never stay stuck in "pending" state.
+exports.expireStalePendingRides = onSchedule('every 5 minutes', async () => {
+  const db = admin.firestore();
+  const cutoffMs = Date.now() - 15 * 60 * 1000;
+  const snap = await db.collection('rides')
+    .where('status', '==', 'pending')
+    .limit(200)
+    .get();
+  if (snap.empty) return;
+
+  const batch = db.batch();
+  let count = 0;
+  for (const docSnap of snap.docs) {
+    const ride = docSnap.data();
+    const refTs = ride.activatedAt || ride.createdAt;
+    const refMs = typeof refTs?.toMillis === 'function' ? refTs.toMillis() : null;
+    if (refMs !== null && refMs < cutoffMs) {
+      batch.update(docSnap.ref, {
+        status: 'cancelled',
+        cancelledBy: 'system',
+        cancelReason: 'Expirée automatiquement (aucun chauffeur / abandonnée)',
+        cancelledAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      count++;
+    }
+  }
+  if (count > 0) {
+    await batch.commit();
+    console.log(`expireStalePendingRides: cancelled ${count} stale pending ride(s).`);
+  }
+});
+
+exports.verifyWebCheckoutSession = onCall({ secrets: [stripeSecretKey], invoker: 'public' }, async (request) => {
   const auth = request.auth;
   if (!auth) {
     throw new HttpsError('unauthenticated', 'Authentication is required.');
@@ -687,7 +908,7 @@ exports.verifyWebCheckoutSession = onCall({ secrets: [stripeSecretKey] }, async 
   }
 });
 
-exports.createSetupIntent = onCall({ secrets: [stripeSecretKey] }, async (request) => {
+exports.createSetupIntent = onCall({ secrets: [stripeSecretKey], invoker: 'public' }, async (request) => {
   const auth = request.auth;
   if (!auth) {
     throw new HttpsError('unauthenticated', 'Authenticated only');
@@ -704,7 +925,7 @@ exports.createSetupIntent = onCall({ secrets: [stripeSecretKey] }, async (reques
 
     const ephemeralKey = await stripe.ephemeralKeys.create(
       { customer: customer.id },
-      { api_version: '2023-10-16' }
+      { apiVersion: '2023-10-16' }
     );
 
     return {
@@ -717,6 +938,42 @@ exports.createSetupIntent = onCall({ secrets: [stripeSecretKey] }, async (reques
   }
 });
 
+async function getDriverForStripeSetup(auth) {
+  if (!auth) throw new HttpsError('unauthenticated', 'Connexion requise.');
+  const ref = admin.firestore().collection('drivers').doc(auth.uid);
+  const snapshot = await ref.get();
+  const driver = snapshot.data();
+  const isPending = driver?.status === 'pending_approval' || driver?.status === 'pending';
+  if (!driver || (driver.status !== 'approved' &&
+      !(isPending && driver.hasCompletedOnboarding === true))) {
+    throw new HttpsError('failed-precondition', 'Terminez votre dossier chauffeur avant de configurer Stripe.');
+  }
+  return { ref, driver };
+}
+
+function summarizeStripeAccount(account) {
+  const bank = (account.external_accounts?.data || []).find(item => item.object === 'bank_account') || null;
+  const hasBankAccount = Boolean(bank);
+  const detailsSubmitted = account.details_submitted === true;
+  const requirementsDue = Array.isArray(account.requirements?.currently_due)
+    ? account.requirements.currently_due
+    : [];
+  const payoutScheduleInterval = account.settings?.payouts?.schedule?.interval || 'daily';
+  return {
+    connected: true,
+    accountId: account.id,
+    detailsSubmitted,
+    hasBankAccount,
+    payoutsEnabled: account.payouts_enabled === true,
+    setupComplete: detailsSubmitted && hasBankAccount,
+    bankName: bank?.bank_name || null,
+    bankLast4: bank?.last4 || null,
+    payoutScheduleInterval,
+    requirementsDue,
+    requirementsDueCount: requirementsDue.length,
+  };
+}
+
 exports.createStripeConnectAccount = onCall({ secrets: [stripeSecretKey] }, async (request) => {
   const auth = request.auth;
   if (!auth) {
@@ -725,16 +982,7 @@ exports.createStripeConnectAccount = onCall({ secrets: [stripeSecretKey] }, asyn
 
   try {
     const driverId = auth.uid;
-    const driverDoc = await admin.firestore().collection('drivers').doc(driverId).get();
-    
-    if (!driverDoc.exists) {
-      throw new HttpsError('not-found', 'Driver not found');
-    }
-    
-    const driverData = driverDoc.data();
-    if (driverData.status !== 'approved') {
-      throw new HttpsError('permission-denied', 'Only approved drivers can configure payouts.');
-    }
+    const { ref, driver: driverData } = await getDriverForStripeSetup(auth);
     let accountId = driverData.stripeAccountId;
 
     if (!accountId) {
@@ -746,19 +994,25 @@ exports.createStripeConnectAccount = onCall({ secrets: [stripeSecretKey] }, asyn
           card_payments: { requested: true },
           transfers: { requested: true },
         },
-        business_type: 'individual',
-      });
+      }, { idempotencyKey: `driver-connect-${driverId}` });
       accountId = account.id;
 
-      await admin.firestore().collection('drivers').doc(driverId).update({
+      await ref.update({
         stripeAccountId: accountId
       });
+    } else {
+      const account = await getStripe().accounts.retrieve(accountId);
+      const summary = summarizeStripeAccount(account);
+      if (summary.setupComplete && summary.requirementsDueCount === 0) {
+        const loginLink = await getStripe().accounts.createLoginLink(accountId);
+        return { url: loginLink.url };
+      }
     }
 
     const accountLink = await getStripe().accountLinks.create({
       account: accountId,
-      refresh_url: 'https://gmh-vtc-498613.web.app/reauth',
-      return_url: 'https://gmh-vtc-498613.web.app/return',
+      refresh_url: 'https://gmh-vtc-498613.web.app/driver/?stripe=refresh',
+      return_url: 'https://gmh-vtc-498613.web.app/driver/?stripe=return',
       type: 'account_onboarding',
     });
 
@@ -766,8 +1020,188 @@ exports.createStripeConnectAccount = onCall({ secrets: [stripeSecretKey] }, asyn
       url: accountLink.url
     };
   } catch (error) {
+    if (error instanceof HttpsError) throw error;
     console.error("Stripe Connect error:", error);
     throw new HttpsError('internal', error.message);
+  }
+});
+
+exports.getDriverStripeConnectStatus = onCall({ secrets: [stripeSecretKey] }, async (request) => {
+  const { ref, driver } = await getDriverForStripeSetup(request.auth);
+  if (!driver.stripeAccountId) {
+    if (driver.stripeBankSetupComplete === true) await ref.update({ stripeBankSetupComplete: false });
+    return {
+      connected: false,
+      detailsSubmitted: false,
+      hasBankAccount: false,
+      payoutsEnabled: false,
+      bankName: null,
+      bankLast4: null,
+      payoutScheduleInterval: null,
+      requirementsDueCount: 0,
+    };
+  }
+  const account = await getStripe().accounts.retrieve(driver.stripeAccountId);
+  const summary = summarizeStripeAccount(account);
+  if (driver.stripeBankSetupComplete !== summary.setupComplete) {
+    await ref.update({ stripeBankSetupComplete: summary.setupComplete });
+  }
+  return {
+    connected: true,
+    detailsSubmitted: summary.detailsSubmitted,
+    hasBankAccount: summary.hasBankAccount,
+    payoutsEnabled: summary.payoutsEnabled,
+    bankName: summary.bankName,
+    bankLast4: summary.bankLast4,
+    payoutScheduleInterval: summary.payoutScheduleInterval,
+    requirementsDueCount: summary.requirementsDueCount,
+  };
+});
+
+exports.getDriverStripeAdminStatus = onCall({ secrets: [stripeSecretKey] }, async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'Connexion requise.');
+  if (!(await isAuthorizedAdmin(request.auth, admin.firestore()))) {
+    throw new HttpsError('permission-denied', 'Accès administrateur requis.');
+  }
+  const driverId = String(request.data?.driverId || '').trim();
+  if (!driverId) throw new HttpsError('invalid-argument', 'driverId requis.');
+
+  const ref = admin.firestore().collection('drivers').doc(driverId);
+  const snap = await ref.get();
+  if (!snap.exists) throw new HttpsError('not-found', 'Chauffeur introuvable.');
+  const accountId = snap.data()?.stripeAccountId;
+  if (!accountId) {
+    return {
+      connected: false,
+      accountId: null,
+      detailsSubmitted: false,
+      hasBankAccount: false,
+      payoutsEnabled: false,
+      bankName: null,
+      bankLast4: null,
+      payoutScheduleInterval: null,
+      availableEur: 0,
+      pendingEur: 0,
+      requirementsDue: [],
+    };
+  }
+
+  try {
+    const stripe = getStripe();
+    const [account, balance] = await Promise.all([
+      stripe.accounts.retrieve(accountId),
+      stripe.balance.retrieve({ stripeAccount: accountId }),
+    ]);
+    const summary = summarizeStripeAccount(account);
+    const availableEur = (balance.available || [])
+      .filter(b => b.currency === 'eur')
+      .reduce((sum, b) => sum + b.amount, 0) / 100;
+    const pendingEur = (balance.pending || [])
+      .filter(b => b.currency === 'eur')
+      .reduce((sum, b) => sum + b.amount, 0) / 100;
+
+    return {
+      ...summary,
+      availableEur,
+      pendingEur,
+    };
+  } catch (error) {
+    console.error('getDriverStripeAdminStatus error:', error?.message);
+    throw new HttpsError('failed-precondition', error?.message || 'Erreur Stripe.');
+  }
+});
+
+exports.updateDriverPayoutSchedule = onCall({ secrets: [stripeSecretKey] }, async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'Connexion requise.');
+  if (!(await isAuthorizedAdmin(request.auth, admin.firestore()))) {
+    throw new HttpsError('permission-denied', 'Accès administrateur requis.');
+  }
+  const driverId = String(request.data?.driverId || '').trim();
+  const interval = String(request.data?.interval || '').trim();
+  if (!driverId || !['manual', 'daily'].includes(interval)) {
+    throw new HttpsError('invalid-argument', 'driverId et interval (manual ou daily) requis.');
+  }
+  const snap = await admin.firestore().collection('drivers').doc(driverId).get();
+  if (!snap.exists) throw new HttpsError('not-found', 'Chauffeur introuvable.');
+  const accountId = snap.data()?.stripeAccountId;
+  if (!accountId) {
+    throw new HttpsError('failed-precondition', 'Ce chauffeur n’a pas encore de compte Stripe Connect.');
+  }
+
+  try {
+    const updated = await getStripe().accounts.update(accountId, {
+      settings: { payouts: { schedule: { interval } } },
+    });
+    return {
+      interval: updated.settings?.payouts?.schedule?.interval || interval,
+    };
+  } catch (error) {
+    console.error('updateDriverPayoutSchedule error:', error?.message);
+    throw new HttpsError('failed-precondition', error?.message || 'Impossible de modifier le mode de versement.');
+  }
+});
+
+exports.triggerDriverStripePayout = onCall({ secrets: [stripeSecretKey] }, async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'Connexion requise.');
+  if (!(await isAuthorizedAdmin(request.auth, admin.firestore()))) {
+    throw new HttpsError('permission-denied', 'Accès administrateur requis.');
+  }
+  const driverId = String(request.data?.driverId || '').trim();
+  const requestedAmount = Number(request.data?.amountEur);
+  if (!driverId) throw new HttpsError('invalid-argument', 'driverId requis.');
+
+  const snap = await admin.firestore().collection('drivers').doc(driverId).get();
+  if (!snap.exists) throw new HttpsError('not-found', 'Chauffeur introuvable.');
+  const accountId = snap.data()?.stripeAccountId;
+  if (!accountId) {
+    throw new HttpsError('failed-precondition', 'Ce chauffeur n’a pas encore de compte Stripe Connect.');
+  }
+
+  try {
+    const stripe = getStripe();
+    const balance = await stripe.balance.retrieve({ stripeAccount: accountId });
+    const availableCents = (balance.available || [])
+      .filter(b => b.currency === 'eur')
+      .reduce((sum, b) => sum + b.amount, 0);
+    if (availableCents <= 0) {
+      throw new HttpsError('failed-precondition', 'Aucun solde disponible à virer sur ce compte.');
+    }
+
+    const amountCents = Number.isFinite(requestedAmount) && requestedAmount > 0
+      ? Math.round(requestedAmount * 100)
+      : availableCents;
+    if (!Number.isSafeInteger(amountCents) || amountCents < 1 || amountCents > availableCents) {
+      throw new HttpsError(
+        'invalid-argument',
+        `Montant invalide. Maximum disponible : ${(availableCents / 100).toFixed(2)} €.`
+      );
+    }
+
+    const payout = await stripe.payouts.create(
+      {
+        amount: amountCents,
+        currency: 'eur',
+        metadata: {
+          driverId,
+          triggeredBy: request.auth.token?.email || request.auth.uid,
+        },
+      },
+      {
+        stripeAccount: accountId,
+        idempotencyKey: `driver-payout-${driverId}-${amountCents}-${Math.floor(Date.now() / 60000)}`,
+      }
+    );
+
+    return {
+      payoutId: payout.id,
+      amountEur: payout.amount / 100,
+      status: payout.status,
+      arrivalDate: payout.arrival_date,
+    };
+  } catch (error) {
+    if (error instanceof HttpsError) throw error;
+    console.error('triggerDriverStripePayout error:', error?.message);
+    throw new HttpsError('failed-precondition', error?.message || 'Impossible de déclencher le virement Stripe.');
   }
 });
 
@@ -871,6 +1305,112 @@ exports.notifyAdminNewClient = onDocumentCreated({
   return notifyAdminsOfRegistration(event, 'client');
 });
 
+exports.notifyAdminNewVehicle = onDocumentCreated({
+  document: 'drivers/{driverId}/vehicles/{vehicleId}',
+  secrets: [hostingerEmailPassword],
+}, async (event) => {
+  const snap = event.data;
+  if (!snap) return;
+  const data = snap.data() || {};
+  const db = admin.firestore();
+  const driverSnap = await db.collection('drivers').doc(event.params.driverId).get();
+  const driverData = driverSnap.exists ? driverSnap.data() || {} : {};
+  const driverName = [driverData.firstName, driverData.lastName].filter(Boolean).join(' ').trim()
+    || driverData.email || event.params.driverId;
+  const vehicleLabel = [data.brand, data.model, data.registration ? `(${data.registration})` : '']
+    .filter(Boolean).join(' ').trim() || 'Nouveau véhicule';
+  const title = 'Nouveau véhicule à valider';
+  const message = `${driverName} a ajouté un véhicule : ${vehicleLabel}.`;
+
+  await db.collection('notifications').doc(`vehicle_${event.params.driverId}_${event.params.vehicleId}`).set({
+    category: 'vehicle',
+    driverId: event.params.driverId,
+    vehicleId: event.params.vehicleId,
+    title,
+    message,
+    target: 'drivers',
+    status: 'new',
+    timestamp: admin.firestore.FieldValue.serverTimestamp(),
+  }, { merge: true });
+
+  try {
+    await createContactMailer().sendMail({
+      from: { name: 'GMH VTC', address: contactEmail },
+      to: contactEmail,
+      replyTo: contactEmail,
+      subject: `[GMH VTC] ${title}`,
+      text: `${message}\nChauffeur ID : ${event.params.driverId}\nVéhicule ID : ${event.params.vehicleId}`,
+    });
+  } catch (error) {
+    console.error('Admin vehicle email failed:', error);
+  }
+});
+
+exports.notifyAdminNewSelfieCheck = onDocumentCreated({
+  document: 'drivers/{driverId}/selfie_checks/{checkId}',
+}, async (event) => {
+  const snap = event.data;
+  if (!snap) return;
+  const db = admin.firestore();
+  const driverSnap = await db.collection('drivers').doc(event.params.driverId).get();
+  const driverData = driverSnap.exists ? driverSnap.data() || {} : {};
+  const driverName = [driverData.firstName, driverData.lastName].filter(Boolean).join(' ').trim()
+    || driverData.email || event.params.driverId;
+  const title = 'Nouveau selfie à vérifier';
+  const message = `${driverName} a envoyé un selfie de contrôle d'identité.`;
+
+  await db.collection('notifications').doc(`selfie_${event.params.driverId}_${event.params.checkId}`).set({
+    category: 'selfie_check',
+    driverId: event.params.driverId,
+    checkId: event.params.checkId,
+    title,
+    message,
+    target: 'drivers',
+    status: 'new',
+    timestamp: admin.firestore.FieldValue.serverTimestamp(),
+  }, { merge: true });
+});
+
+exports.notifyAdminNewRide = onDocumentCreated('rides/{rideId}', async (event) => {
+  const snap = event.data;
+  if (!snap) return;
+  const ride = snap.data() || {};
+  if (ride.vehicleType === 'Bonus Quête' || ride.createdBy === 'admin') return;
+  const db = admin.firestore();
+  const isScheduled = ride.status === 'scheduled';
+  const title = isScheduled ? 'Nouvelle réservation programmée' : 'Nouvelle course commandée';
+  const pickup = formatAddressShort(ride.pickup?.address || ride.pickupAddress, 'Départ');
+  const dest = formatAddressShort(ride.destination?.address || ride.destinationAddress, 'Arrivée');
+  const priceText = Number.isFinite(Number(ride.price)) ? ` · ${Number(ride.price).toFixed(2)} €` : '';
+  await db.collection('notifications').doc(`ride_${event.params.rideId}`).set({
+    category: 'ride',
+    rideId: event.params.rideId,
+    title,
+    message: `${pickup} ➔ ${dest}${priceText} (${ride.vehicleType || 'VTC'})`,
+    target: 'all',
+    status: 'new',
+    timestamp: admin.firestore.FieldValue.serverTimestamp(),
+  }, { merge: true });
+});
+
+async function recordAdminSupportNotification(event, source) {
+  const snap = event.data;
+  if (!snap) return;
+  const data = snap.data() || {};
+  const role = (data.userType || data.userRole) === 'driver' ? 'Chauffeur' : 'Client';
+  const subject = String(data.subject || data.category || 'Signalement').slice(0, 120);
+  await admin.firestore().collection('notifications').doc(`support_${source}_${snap.id}`).set({
+    category: 'support',
+    ticketId: snap.id,
+    source,
+    title: `Nouveau ticket support (${role})`,
+    message: subject,
+    target: 'all',
+    status: 'new',
+    timestamp: admin.firestore.FieldValue.serverTimestamp(),
+  }, { merge: true });
+}
+
 async function getSupportContact(userId, role) {
   if (typeof userId !== 'string' || !userId || userId.includes('/')) return {};
   const [authResult, profileResult] = await Promise.allSettled([
@@ -919,11 +1459,17 @@ async function notifyContactOfSupportRequest(event, source, replyMessage) {
 
 exports.notifyContactNewSupport = onDocumentCreated({
   document: 'support/{ticketId}', secrets: [hostingerEmailPassword],
-}, (event) => notifyContactOfSupportRequest(event, 'support'));
+}, async (event) => {
+  await recordAdminSupportNotification(event, 'support');
+  return notifyContactOfSupportRequest(event, 'support');
+});
 
 exports.notifyContactRideReport = onDocumentCreated({
   document: 'support_tickets/{ticketId}', secrets: [hostingerEmailPassword],
-}, (event) => notifyContactOfSupportRequest(event, 'support_tickets'));
+}, async (event) => {
+  await recordAdminSupportNotification(event, 'support_tickets');
+  return notifyContactOfSupportRequest(event, 'support_tickets');
+});
 
 async function notifyContactOfSupportReply(event, source) {
   const before = event.data?.before.data()?.replies;
@@ -1054,7 +1600,7 @@ exports.refundPaymentIntent = onCall({ secrets: [stripeSecretKey] }, async (requ
   }
 });
 
-exports.cancelUnattachedPaymentIntent = onCall({ secrets: [stripeSecretKey] }, async request => {
+exports.cancelUnattachedPaymentIntent = onCall({ secrets: [stripeSecretKey], invoker: 'public' }, async request => {
   const paymentIntentId = request.data?.paymentIntentId;
   if (!request.auth || typeof paymentIntentId !== 'string' || !paymentIntentId) {
     throw new HttpsError('invalid-argument', 'A signed-in user and paymentIntentId are required.');
@@ -1088,7 +1634,9 @@ exports.settleCompletedRide = onDocumentUpdated({
   const completed = before?.status !== 'completed';
   const confirmed = after.balancePaymentConfirmedAt?.toMillis?.() !==
     before?.balancePaymentConfirmedAt?.toMillis?.();
-  if (!completed && !confirmed) return;
+  const reviewResolved = before?.paymentReviewStatus === 'pending_admin_review' &&
+    ['approved_full', 'approved_half', 'rejected_none'].includes(after.paymentReviewStatus);
+  if (!completed && !confirmed && !reviewResolved) return;
   try {
     await settleRide(settlementOptions(event.params.rideId));
   } catch (error) {
@@ -1100,6 +1648,64 @@ exports.settleCompletedRide = onDocumentUpdated({
   }
 });
 
+async function transferCancellationFeeToDriver({ stripe, db, rideId, after, chargeId, capturedCents }) {
+  const rate = Number.isFinite(Number(after.commissionRate)) ? Number(after.commissionRate) : 0.15;
+  const commissionCents = Math.round(capturedCents * rate);
+  const payoutCents = Math.max(0, capturedCents - commissionCents);
+  const baseUpdate = {
+    commissionAmount: Math.round(commissionCents) / 100,
+    driverPayout: Math.round(payoutCents) / 100,
+  };
+  if (payoutCents <= 0 || !after.driverId) {
+    return {
+      ...baseUpdate,
+      paymentSettlement: {
+        status: 'cancellation_fee_captured',
+        feeCents: capturedCents,
+        commission: commissionCents,
+        payout: payoutCents,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      },
+    };
+  }
+  const driverSnap = await db.collection('drivers').doc(after.driverId).get();
+  const stripeAccountId = driverSnap.data()?.stripeAccountId;
+  if (!stripeAccountId || !chargeId) {
+    return {
+      ...baseUpdate,
+      paymentSettlement: {
+        status: 'cancellation_fee_review',
+        reason: !stripeAccountId ? 'driver_account_missing' : 'charge_missing',
+        feeCents: capturedCents,
+        commission: commissionCents,
+        payout: payoutCents,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      },
+    };
+  }
+  const transfer = await stripe.transfers.create({
+    amount: payoutCents,
+    currency: 'eur',
+    destination: stripeAccountId,
+    source_transaction: chargeId,
+    transfer_group: rideId,
+    metadata: { rideId, driverId: after.driverId, type: 'cancellation_fee' },
+  }, { idempotencyKey: `cancel-fee-transfer-${rideId}-${chargeId}` });
+
+  return {
+    ...baseUpdate,
+    stripeTransferId: transfer.id,
+    paymentSettlement: {
+      status: 'cancellation_fee_transferred',
+      feeCents: capturedCents,
+      commission: commissionCents,
+      payout: payoutCents,
+      transferId: transfer.id,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    },
+  };
+}
+
 exports.cancelRidePayment = onDocumentUpdated({
   document: 'rides/{rideId}', secrets: [stripeSecretKey], retry: true,
 }, async event => {
@@ -1107,8 +1713,10 @@ exports.cancelRidePayment = onDocumentUpdated({
   const after = event.data?.after.data();
   if (!after || after.status !== 'cancelled' || before?.status === 'cancelled' ||
       !after.paymentIntentId || after.paymentMethod === 'Espèces') return;
+  const db = admin.firestore();
   const stripe = getStripe();
-  const intent = await stripe.paymentIntents.retrieve(after.paymentIntentId);
+  const rideId = event.params.rideId;
+  let intent = await stripe.paymentIntents.retrieve(after.paymentIntentId);
   if (intent.metadata?.userId && intent.metadata.userId !== after.clientId) {
     throw new HttpsError('failed-precondition', 'Payment owner does not match the ride client.');
   }
@@ -1122,31 +1730,33 @@ exports.cancelRidePayment = onDocumentUpdated({
       const amountToCapture = Math.min(intent.amount_capturable, feeCents);
       if (amountToCapture > 0) {
         await stripe.paymentIntents.capture(intent.id, { amount_to_capture: amountToCapture }, {
-          idempotencyKey: `cancel-fee-capture-${event.params.rideId}-${amountToCapture}`,
+          idempotencyKey: `cancel-fee-capture-${rideId}-${amountToCapture}`,
         });
-        await event.data.after.ref.update({
-          paymentSettlement: {
-            status: 'cancellation_fee_captured',
-            feeCents: amountToCapture,
-            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-          },
+        intent = await stripe.paymentIntents.retrieve(intent.id);
+        const chargeId = typeof intent.latest_charge === 'string'
+          ? intent.latest_charge
+          : intent.latest_charge?.id || null;
+        const settlementUpdate = await transferCancellationFeeToDriver({
+          stripe, db, rideId, after, chargeId, capturedCents: amountToCapture,
         });
+        await event.data.after.ref.update(settlementUpdate);
         return;
       }
     } else if (intent.status === 'succeeded') {
+      const capturedCents = Math.min(intent.amount_received, feeCents);
       const refundAmount = Math.max(0, intent.amount_received - feeCents);
       if (refundAmount > 0) {
         await stripe.refunds.create({ payment_intent: intent.id, amount: refundAmount }, {
-          idempotencyKey: `cancel-fee-refund-${event.params.rideId}-${refundAmount}`,
+          idempotencyKey: `cancel-fee-refund-${rideId}-${refundAmount}`,
         });
       }
-      await event.data.after.ref.update({
-        paymentSettlement: {
-          status: 'cancellation_fee_captured',
-          feeCents: Math.min(intent.amount_received, feeCents),
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        },
+      const chargeId = typeof intent.latest_charge === 'string'
+        ? intent.latest_charge
+        : intent.latest_charge?.id || null;
+      const settlementUpdate = await transferCancellationFeeToDriver({
+        stripe, db, rideId, after, chargeId, capturedCents,
       });
+      await event.data.after.ref.update(settlementUpdate);
       return;
     }
   }
@@ -1393,7 +2003,6 @@ exports.activateScheduledRides = onSchedule("every 1 minutes", async () => {
     if (rideDoc.data().driverId == null) {
       batch.update(rideDoc.ref, {
         targetDriverId: admin.firestore.FieldValue.delete(),
-        activatedAt: admin.firestore.FieldValue.delete(),
       });
       pendingWrites++;
       if (pendingWrites === 450) {
@@ -1406,19 +2015,692 @@ exports.activateScheduledRides = onSchedule("every 1 minutes", async () => {
   if (pendingWrites > 0) await batch.commit();
 });
 
+const DOC_LABEL_MAP = {
+  vtcCard: "Carte professionnelle VTC",
+  vtc_card: "Carte professionnelle VTC",
+  drivingLicense: "Permis de conduire",
+  driving_license: "Permis de conduire",
+  idCard: "Pièce d'identité",
+  id_card: "Pièce d'identité",
+  insurance: "Assurance RC Pro / Transport onéreux",
+  rcPro: "Assurance RC Pro",
+  registration: "Carte grise",
+  carteGrise: "Carte grise",
+  macaron: "Macaron VTC",
+  kbis: "Extrait Kbis / SIRENE",
+  revtc: "Attestation REVTC",
+  selfie: "Photo d'identité (selfie)",
+};
+
+function getParisTodayIso(now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Paris",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const y = parts.find((p) => p.type === "year")?.value || "2026";
+  const m = parts.find((p) => p.type === "month")?.value || "01";
+  const d = parts.find((p) => p.type === "day")?.value || "01";
+  return `${y}-${m}-${d}`;
+}
+
+function daysBetweenIso(fromIso, toIso) {
+  const fromMs = Date.parse(`${fromIso}T00:00:00Z`);
+  const toMs = Date.parse(`${toIso}T00:00:00Z`);
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) return null;
+  return Math.round((toMs - fromMs) / (24 * 60 * 60 * 1000));
+}
+
+function evaluateDriverDocuments(driver, now = new Date()) {
+  const reviews = driver?.documentReviews && typeof driver.documentReviews === "object"
+    ? driver.documentReviews
+    : {};
+  const todayIso = getParisTodayIso(now);
+  const expiredDocs = [];
+  const expiringSoonDocs = [];
+
+  for (const [key, rev] of Object.entries(reviews)) {
+    const exp = typeof rev?.expiresAt === "string" ? rev.expiresAt.trim() : "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(exp)) continue;
+    const daysLeft = daysBetweenIso(todayIso, exp);
+    if (daysLeft === null) continue;
+    const label = DOC_LABEL_MAP[key] || key;
+    if (daysLeft < 0) {
+      expiredDocs.push({ key, label, expiresAt: exp, daysOverdue: Math.abs(daysLeft) });
+    } else if (daysLeft <= 30) {
+      expiringSoonDocs.push({ key, label, expiresAt: exp, daysLeft });
+    }
+  }
+  return { todayIso, expiredDocs, expiringSoonDocs };
+}
+
+exports.checkDriverDocumentExpirations = onSchedule(
+  { schedule: "every day 09:00", timeZone: "Europe/Paris" },
+  async () => {
+    const db = admin.firestore();
+    const now = new Date();
+    const driversSnap = await db.collection("drivers")
+      .where("status", "in", ["approved", "suspended"])
+      .get();
+
+    let notifiedCount = 0;
+    let suspendedCount = 0;
+
+    for (const docSnap of driversSnap.docs) {
+      const driver = docSnap.data() || {};
+      const driverId = docSnap.id;
+      const { todayIso, expiredDocs, expiringSoonDocs } = evaluateDriverDocuments(driver, now);
+      if (expiredDocs.length === 0 && expiringSoonDocs.length === 0) continue;
+
+      const token = typeof driver.fcmToken === "string" ? driver.fcmToken.trim() : "";
+      const driverName = `${driver.firstName || ""} ${driver.lastName || ""}`.trim() || driver.email || driverId.slice(0, 8);
+
+      if (expiredDocs.length > 0) {
+        const labels = expiredDocs.map((d) => d.label).join(", ");
+        const firstSuspension = driver.status !== "suspended" || driver.docsExpiredSuspended !== true;
+
+        if (firstSuspension) {
+          await docSnap.ref.update({
+            status: "suspended",
+            docsExpiredSuspended: true,
+            expiredDocumentKeys: expiredDocs.map((d) => d.key),
+            suspendedReason: `Document(s) expiré(s) : ${labels}`,
+            suspendedAt: admin.firestore.FieldValue.serverTimestamp(),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          });
+          await db.collection("driver_locations").doc(driverId).delete().catch(() => {});
+          await db.collection("driver_dispatch").doc(driverId).set({
+            availabilityStatus: "offline",
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          }, { merge: true }).catch(() => {});
+          await db.collection("notifications").add({
+            type: "driver_doc_expired_suspended",
+            severity: "high",
+            title: `Chauffeur suspendu automatiquement (${driverName})`,
+            body: `Document(s) expiré(s) : ${labels}. Le compte a été mis hors ligne automatiquement.`,
+            driverId,
+            expiredDocs: expiredDocs.map((d) => d.key),
+            read: false,
+            createdAt: admin.firestore.FieldValue.serverTimestamp(),
+          });
+          suspendedCount += 1;
+        }
+
+        // Daily reminder notification (FCM + Driver Inbox) until documents are renewed
+        const title = "Compte suspendu — Document expiré";
+        const body = `Votre document (${labels}) est expiré. Renouvelez-le dès aujourd'hui pour réactiver la réception des courses.`;
+        await docSnap.ref.collection("notifications").add({
+          type: "document_expired_daily",
+          title,
+          body,
+          dateKey: todayIso,
+          read: false,
+          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        if (token) {
+          await sendFcmNotification({
+            tokenEntries: [{ collection: "drivers", docId: driverId, token }],
+            title,
+            body,
+            data: { type: "document_expired", driverId },
+          });
+        }
+        notifiedCount += 1;
+      } else if (expiringSoonDocs.length > 0) {
+        expiringSoonDocs.sort((a, b) => a.daysLeft - b.daysLeft);
+        const urgent = expiringSoonDocs[0];
+        const summary = expiringSoonDocs
+          .map((d) => `${d.label} (${d.daysLeft === 0 ? "expire aujourd'hui" : `J-${d.daysLeft}`})`)
+          .join(", ");
+        const title = urgent.daysLeft === 0
+          ? "Document expirant aujourd'hui !"
+          : `Document bientôt expiré (J-${urgent.daysLeft})`;
+        const body = `Rappel quotidien : ${summary}. Renouvelez vos justificatifs pour éviter la suspension automatique.`;
+
+        await docSnap.ref.collection("notifications").add({
+          type: "document_expiring_daily",
+          title,
+          body,
+          dateKey: todayIso,
+          daysLeft: urgent.daysLeft,
+          read: false,
+          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        if (token) {
+          await sendFcmNotification({
+            tokenEntries: [{ collection: "drivers", docId: driverId, token }],
+            title,
+            body,
+            data: { type: "document_expiring", driverId, daysLeft: String(urgent.daysLeft) },
+          });
+        }
+        if ([30, 7, 1, 0].includes(urgent.daysLeft)) {
+          await db.collection("notifications").add({
+            type: "driver_doc_expiring_soon",
+            severity: urgent.daysLeft <= 7 ? "high" : "medium",
+            title: `Document chauffeur bientôt expiré (${driverName})`,
+            body: `${summary}.`,
+            driverId,
+            read: false,
+            createdAt: admin.firestore.FieldValue.serverTimestamp(),
+          });
+        }
+        notifiedCount += 1;
+      }
+    }
+
+    console.log(
+      `checkDriverDocumentExpirations: notified=${notifiedCount}, suspended=${suspendedCount}`,
+    );
+  },
+);
+
+exports.acceptDriverRide = onCall({ memory: "512MiB" }, async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Authentication is required.");
+  }
+
+  const rideId = request.data?.rideId;
+  if (typeof rideId !== "string" || !rideId) {
+    throw new HttpsError("invalid-argument", "A ride ID is required.");
+  }
+
+  const db = admin.firestore();
+  const driverId = request.auth.uid;
+  const rideRef = db.collection("rides").doc(rideId);
+  const driverRef = db.collection("drivers").doc(driverId);
+  const locationRef = db.collection("driver_locations").doc(driverId);
+  const dispatchRef = db.collection("driver_dispatch").doc(driverId);
+  const settingsRef = db.collection("users_driver").doc(driverId);
+
+  return db.runTransaction(async (transaction) => {
+    const [rideSnapshot, driverSnapshot, locationSnapshot, dispatchSnapshot, settingsSnapshot] =
+      await Promise.all([
+        transaction.get(rideRef),
+        transaction.get(driverRef),
+        transaction.get(locationRef),
+        transaction.get(dispatchRef),
+        transaction.get(settingsRef),
+      ]);
+
+    if (!rideSnapshot.exists) {
+      throw new HttpsError("not-found", "Ride not found.");
+    }
+    if (!driverSnapshot.exists || driverSnapshot.data()?.status !== "approved") {
+      throw new HttpsError("permission-denied", "An approved driver account is required.");
+    }
+    if (!locationSnapshot.exists || !isRecentLocation(locationSnapshot.data())) {
+      throw new HttpsError("failed-precondition", "Go online before accepting a ride.");
+    }
+
+    const ride = rideSnapshot.data();
+    const driver = driverSnapshot.data();
+    const { expiredDocs } = evaluateDriverDocuments(driver);
+    if (expiredDocs.length > 0) {
+      const labels = expiredDocs.map((d) => d.label).join(", ");
+      throw new HttpsError(
+        "failed-precondition",
+        `Document(s) expiré(s) : ${labels}. Renouvelez vos documents avant d'accepter une course.`,
+      );
+    }
+    const categories = Array.isArray(driver.vehicleCategories)
+      ? driver.vehicleCategories
+      : (typeof driver.vehicle === "string" ? [driver.vehicle] : []);
+    if (!categories.includes(ride.vehicleType)) {
+      throw new HttpsError("permission-denied", "This ride does not match your vehicle category.");
+    }
+    if (ride.status !== "pending") {
+      throw new HttpsError("failed-precondition", "This ride is no longer available.");
+    }
+    const isRadarRide = !ride.targetDriverId;
+    if (ride.targetDriverId && ride.targetDriverId !== driverId) {
+      throw new HttpsError("permission-denied", "This ride is assigned to another driver.");
+    }
+    if (!isRadarRide
+        && Array.isArray(ride.proposedDrivers)
+        && ride.proposedDrivers.length > 0
+        && !ride.proposedDrivers.includes(driverId)) {
+      throw new HttpsError("permission-denied", "This ride was not offered to you.");
+    }
+    // Live offer (targetDriverId != null) keeps priority and rejects drivers who already declined.
+    // Once a ride is in Radar (targetDriverId == null), any eligible driver may accept it
+    // even if they previously declined it or let the 15s countdown expire.
+    if (!isRadarRide
+        && Array.isArray(ride.declinedDrivers)
+        && ride.declinedDrivers.includes(driverId)) {
+      throw new HttpsError("failed-precondition", "You already declined this ride.");
+    }
+
+    const dispatch = dispatchSnapshot.exists ? dispatchSnapshot.data() : {};
+    if (dispatch.queuedRideId) {
+      throw new HttpsError("failed-precondition", "You already have a next ride reserved.");
+    }
+
+    let activeRideId = dispatch.activeRideId || null;
+    let activeRide = null;
+    if (activeRideId) {
+      const activeRideRef = db.collection("rides").doc(activeRideId);
+      const activeRideSnapshot = await transaction.get(activeRideRef);
+      activeRide = activeRideSnapshot.exists ? activeRideSnapshot.data() : null;
+    }
+    const acceptanceMode = getRideAcceptanceMode({ dispatch, activeRide, driverId });
+    if (acceptanceMode === "blocked") {
+      throw new HttpsError(
+        "failed-precondition",
+        dispatch.queuedRideId
+          ? "You already have a next ride reserved."
+          : "A next ride can only be accepted after your current ride has started.",
+      );
+    }
+    const queued = acceptanceMode === "queued";
+    if (!activeRide || ["completed", "cancelled"].includes(activeRide.status)) {
+      activeRideId = null;
+    }
+
+    const profileName = [driver.firstName, driver.lastName]
+      .filter((part) => typeof part === "string" && part.trim())
+      .join(" ");
+    const driverName = profileName || request.auth.token.name || "Chauffeur";
+    const driverRating = Number(driver.rating ?? driver.averageRating ?? 5);
+    const acceptedData = {
+      status: "accepted",
+      driverId,
+      driverName,
+      driverRatingDisplay: Number.isFinite(driverRating) ? driverRating : 5,
+      requirePinCode: settingsSnapshot.data()?.requirePinCode === true,
+      driverIsFinishingRide: queued,
+      queuedForRideId: queued ? activeRideId : null,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    };
+
+    transaction.update(rideRef, acceptedData);
+    transaction.set(dispatchRef, {
+      activeRideId: activeRideId || rideId,
+      queuedRideId: queued ? rideId : null,
+      availabilityStatus: queued ? "next_ride_reserved" : "busy_to_pickup",
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true });
+
+    return { rideId, queued, activeRideId: activeRideId || rideId };
+  });
+});
+
+exports.startDriverRide = onCall(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Authentication is required.");
+  }
+
+  const { rideId, driverLat, driverLng, farPickupConfirmed = false } = request.data || {};
+  if (typeof rideId !== "string" || !rideId) {
+    throw new HttpsError("invalid-argument", "A ride ID is required.");
+  }
+
+  const db = admin.firestore();
+  const driverId = request.auth.uid;
+  const rideRef = db.collection("rides").doc(rideId);
+  const dispatchRef = db.collection("driver_dispatch").doc(driverId);
+  const locationRef = db.collection("driver_locations").doc(driverId);
+
+  let pickupStartDistanceMeters = null;
+  let startedFarFromPickup = false;
+
+  await db.runTransaction(async (transaction) => {
+    const [rideSnapshot, dispatchSnapshot, locationSnapshot] = await Promise.all([
+      transaction.get(rideRef),
+      transaction.get(dispatchRef),
+      transaction.get(locationRef),
+    ]);
+    if (!rideSnapshot.exists) {
+      throw new HttpsError("not-found", "Ride not found.");
+    }
+    const ride = rideSnapshot.data();
+    if (ride.driverId !== driverId) {
+      throw new HttpsError("permission-denied", "This ride belongs to another driver.");
+    }
+    if (!["accepted", "arrived"].includes(ride.status)) {
+      if (ride.status === "in_progress") return;
+      throw new HttpsError("failed-precondition", "This ride cannot be started.");
+    }
+    const dispatch = dispatchSnapshot.exists ? dispatchSnapshot.data() : {};
+    if (dispatch.activeRideId && dispatch.activeRideId !== rideId) {
+      throw new HttpsError("failed-precondition", "Another ride is already active.");
+    }
+
+    const location = locationSnapshot.exists ? (locationSnapshot.data() || {}) : {};
+    const curLat = Number.isFinite(Number(driverLat))
+      ? Number(driverLat)
+      : Number.isFinite(Number(location.latitude))
+        ? Number(location.latitude)
+        : Number(ride.driverLat);
+    const curLng = Number.isFinite(Number(driverLng))
+      ? Number(driverLng)
+      : Number.isFinite(Number(location.longitude))
+        ? Number(location.longitude)
+        : Number(ride.driverLng);
+    const pickupLat = Number(ride.pickupLat ?? ride.pickup?.lat);
+    const pickupLng = Number(ride.pickupLng ?? ride.pickup?.lng);
+
+    if (Number.isFinite(curLat) && Number.isFinite(curLng) &&
+        Number.isFinite(pickupLat) && Number.isFinite(pickupLng)) {
+      pickupStartDistanceMeters = Math.round(haversineMeters(curLat, curLng, pickupLat, pickupLng));
+      startedFarFromPickup = pickupStartDistanceMeters > 200;
+    }
+
+    transaction.update(rideRef, {
+      status: "in_progress",
+      startedAt: admin.firestore.FieldValue.serverTimestamp(),
+      driverIsFinishingRide: false,
+      pickupStartDistanceMeters,
+      startedFarFromPickup,
+      farPickupConfirmed: farPickupConfirmed === true,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    transaction.set(dispatchRef, {
+      activeRideId: rideId,
+      queuedRideId: dispatch.queuedRideId || null,
+      availabilityStatus: dispatch.queuedRideId
+        ? "next_ride_reserved"
+        : "ready_for_next_ride",
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true });
+  });
+
+  return {
+    rideId,
+    status: "in_progress",
+    pickupStartDistanceMeters,
+    startedFarFromPickup,
+  };
+});
+
+exports.cancelDriverRide = onCall(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Authentication is required.");
+  }
+  const rideId = request.data?.rideId;
+  const cancelReason = String(request.data?.cancelReason || "").trim();
+  if (typeof rideId !== "string" || !rideId || cancelReason.length > 500) {
+    throw new HttpsError("invalid-argument", "Invalid ride cancellation data.");
+  }
+
+  const db = admin.firestore();
+  const driverId = request.auth.uid;
+  const rideRef = db.collection("rides").doc(rideId);
+  const dispatchRef = db.collection("driver_dispatch").doc(driverId);
+  await db.runTransaction(async (transaction) => {
+    const [rideSnapshot, dispatchSnapshot] = await Promise.all([
+      transaction.get(rideRef),
+      transaction.get(dispatchRef),
+    ]);
+    if (!rideSnapshot.exists) {
+      throw new HttpsError("not-found", "Ride not found.");
+    }
+    const ride = rideSnapshot.data();
+    if (ride.driverId !== driverId) {
+      throw new HttpsError("permission-denied", "This ride belongs to another driver.");
+    }
+    if (!["accepted", "arrived"].includes(ride.status)) {
+      throw new HttpsError("failed-precondition", "This ride can no longer be cancelled by the driver.");
+    }
+
+    transaction.update(rideRef, {
+      status: "pending",
+      driverId: admin.firestore.FieldValue.delete(),
+      driverName: admin.firestore.FieldValue.delete(),
+      driverRatingDisplay: admin.firestore.FieldValue.delete(),
+      requirePinCode: admin.firestore.FieldValue.delete(),
+      targetDriverId: null,
+      declinedDrivers: admin.firestore.FieldValue.arrayUnion(driverId),
+      driverCancelReason: cancelReason || "Annulation par le chauffeur",
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    const dispatch = dispatchSnapshot.exists ? dispatchSnapshot.data() : {};
+    if (dispatch.activeRideId === rideId) {
+      transaction.set(dispatchRef, {
+        activeRideId: null,
+        queuedRideId: null,
+        availabilityStatus: "online",
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }, { merge: true });
+    }
+  });
+  return { rideId, status: "pending" };
+});
+
+exports.cancelDriverRideWithFee = onCall(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Authentication is required.");
+  }
+  const rideId = request.data?.rideId;
+  const chargeFee = request.data?.chargeFee === true;
+  const cancelReason = String(request.data?.cancelReason || "").trim();
+  if (typeof rideId !== "string" || !rideId || cancelReason.length > 500) {
+    throw new HttpsError("invalid-argument", "Invalid ride cancellation data.");
+  }
+
+  const db = admin.firestore();
+  const driverId = request.auth.uid;
+  const rideRef = db.collection("rides").doc(rideId);
+  const pricingRef = db.collection("config").doc("pricing");
+  const dispatchRef = db.collection("driver_dispatch").doc(driverId);
+
+  return db.runTransaction(async (transaction) => {
+    const [rideSnapshot, pricingSnapshot, dispatchSnapshot] = await Promise.all([
+      transaction.get(rideRef),
+      transaction.get(pricingRef),
+      transaction.get(dispatchRef),
+    ]);
+    if (!rideSnapshot.exists) {
+      throw new HttpsError("not-found", "Ride not found.");
+    }
+    const ride = rideSnapshot.data();
+    if (ride.driverId !== driverId) {
+      throw new HttpsError("permission-denied", "This ride belongs to another driver.");
+    }
+    if (ride.status !== "arrived") {
+      throw new HttpsError("failed-precondition", "No-show cancellation requires arrived status.");
+    }
+
+    let configuredFee = 7.0;
+    let commissionRate = 0.15;
+    if (pricingSnapshot.exists) {
+      const pricing = pricingSnapshot.data() || {};
+      const rawFee = Number(pricing.cancellationFee);
+      if (Number.isFinite(rawFee) && rawFee >= 0 && rawFee <= 100) {
+        configuredFee = Math.round(rawFee * 100) / 100;
+      }
+      const configuredRate = Number(pricing.commission ?? 15) / 100;
+      if (Number.isFinite(configuredRate) && configuredRate >= 0 && configuredRate <= 1) {
+        commissionRate = configuredRate;
+      }
+    }
+    const cancellationFee = chargeFee ? configuredFee : 0.0;
+    const computedCommission = cancellationFee > 0
+      ? Math.round(cancellationFee * commissionRate * 100) / 100
+      : 0.0;
+    const computedPayout = cancellationFee > 0
+      ? Math.round((cancellationFee - computedCommission) * 100) / 100
+      : 0.0;
+
+    const isCashRide = ride.paymentMethod === "Espèces" || !ride.paymentIntentId;
+    const recordAsClientDebt = isCashRide && cancellationFee > 0;
+    const debtCents = recordAsClientDebt ? Math.round(cancellationFee * 100) : 0;
+
+    const rideUpdate = {
+      status: "cancelled",
+      cancelledBy: "driver",
+      cancelReason: cancelReason || "Le client ne s'est pas présenté après 5 minutes",
+      cancellationFee,
+      commissionRate,
+      commissionAmount: recordAsClientDebt ? 0.0 : computedCommission,
+      driverPayout: recordAsClientDebt ? 0.0 : computedPayout,
+      ...(recordAsClientDebt ? {
+        pendingDebtCommission: computedCommission,
+        pendingDebtDriverPayout: computedPayout,
+        paymentSettlement: {
+          status: "client_debt_recorded",
+          debtCents,
+          pendingCommissionCents: Math.round(computedCommission * 100),
+          pendingDriverPayoutCents: Math.round(computedPayout * 100),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+      } : {}),
+      cancelledAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    };
+
+    transaction.update(rideRef, rideUpdate);
+
+    if (recordAsClientDebt && ride.clientId) {
+      const userRef = db.collection("users").doc(ride.clientId);
+      const debtRef = userRef.collection("debts").doc(rideId);
+      transaction.set(userRef, {
+        unpaidDebtCents: admin.firestore.FieldValue.increment(debtCents),
+        unpaidDebtUpdatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }, { merge: true });
+      transaction.set(debtRef, {
+        rideId,
+        driverId,
+        amountCents: debtCents,
+        pendingDriverPayoutCents: Math.round(computedPayout * 100),
+        pendingCommissionCents: Math.round(computedCommission * 100),
+        reason: cancelReason || "Frais d'annulation (no-show espèces)",
+        status: "unpaid",
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    }
+
+    const dispatch = dispatchSnapshot.exists ? dispatchSnapshot.data() : {};
+    if (dispatch.activeRideId === rideId) {
+      transaction.set(dispatchRef, {
+        activeRideId: null,
+        queuedRideId: null,
+        availabilityStatus: "online",
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }, { merge: true });
+    }
+    return {
+      rideId,
+      status: "cancelled",
+      cancellationFee,
+      commissionRate,
+      commissionAmount: recordAsClientDebt ? 0.0 : computedCommission,
+      driverPayout: recordAsClientDebt ? 0.0 : computedPayout,
+      recordedAsClientDebt: recordAsClientDebt,
+      clientId: ride.clientId || null,
+      debtCents,
+    };
+  }).then(async (res) => {
+    if (res.recordedAsClientDebt && res.clientId) {
+      try {
+        await db.collection("notifications").add({
+          type: "client_debt_created",
+          severity: "medium",
+          title: "Dette client enregistrée (no-show espèces)",
+          body: `Course ${rideId.slice(0, 8)} : ${(res.debtCents / 100).toFixed(2)} € ajoutés en dette client.`,
+          rideId,
+          clientId: res.clientId,
+          driverId,
+          debtCents: res.debtCents,
+          read: false,
+          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+      } catch (e) {
+        console.error("client_debt_created notification failed:", e);
+      }
+    }
+    return res;
+  });
+});
+
+exports.clearClientDebt = onCall({ invoker: "public" }, async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Authentication is required.");
+  }
+  const db = admin.firestore();
+  if (!(await isAuthorizedAdmin(request.auth, db))) {
+    throw new HttpsError("permission-denied", "Action réservée aux administrateurs.");
+  }
+  const { clientId, action = "paid" } = request.data || {};
+  if (typeof clientId !== "string" || !clientId || !["paid", "waive"].includes(action)) {
+    throw new HttpsError("invalid-argument", "Paramètres invalides.");
+  }
+
+  const userRef = db.collection("users").doc(clientId);
+  const debtsSnap = await userRef.collection("debts").where("status", "==", "unpaid").get();
+  const batch = db.batch();
+  let clearedCents = 0;
+
+  for (const debtDoc of debtsSnap.docs) {
+    const debt = debtDoc.data() || {};
+    clearedCents += Number(debt.amountCents ?? 0);
+    batch.update(debtDoc.ref, {
+      status: action === "paid" ? "paid" : "waived",
+      resolvedBy: request.auth.uid,
+      resolvedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    if (debt.rideId) {
+      const rideRef = db.collection("rides").doc(debt.rideId);
+      const payoutEuros = action === "paid" ? Math.round(Number(debt.pendingDriverPayoutCents ?? 0)) / 100 : 0;
+      const commEuros = action === "paid" ? Math.round(Number(debt.pendingCommissionCents ?? 0)) / 100 : 0;
+      batch.set(rideRef, {
+        commissionAmount: commEuros,
+        driverPayout: payoutEuros,
+        paymentSettlement: {
+          status: action === "paid" ? "client_debt_settled" : "client_debt_waived",
+          debtCents: Number(debt.amountCents ?? 0),
+          resolvedBy: request.auth.uid,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }, { merge: true });
+    }
+  }
+
+  batch.set(userRef, {
+    unpaidDebtCents: 0,
+    unpaidDebtUpdatedAt: admin.firestore.FieldValue.serverTimestamp(),
+  }, { merge: true });
+
+  await batch.commit();
+  return { ok: true, clientId, action, clearedCents };
+});
+
+function haversineMeters(lat1, lng1, lat2, lng2) {
+  const R = 6371000;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a = Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+function resolveVehicleIdFromRide(ride) {
+  const raw = String(ride.vehicleId || ride.vehicleType || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (raw.includes('elec')) return 'elec';
+  if (raw.includes('van')) return 'van';
+  if (raw.includes('premium') || raw.includes('berline')) return 'premium';
+  if (raw.includes('confort')) return 'confort';
+  return 'eco';
+}
+
 exports.completeDriverRide = onCall(async (request) => {
   if (!request.auth) {
     throw new HttpsError("unauthenticated", "Authentication is required.");
   }
 
-  const { rideId, waitTimeSeconds = 0 } = request.data || {};
+  const { rideId, waitTimeSeconds = 0, driverLat, driverLng } = request.data || {};
   if (typeof rideId !== "string" || !rideId ||
       !Number.isInteger(waitTimeSeconds) || waitTimeSeconds < 0 || waitTimeSeconds > 86400) {
     throw new HttpsError("invalid-argument", "Invalid ride completion data.");
   }
 
   const db = admin.firestore();
+  const driverId = request.auth.uid;
   const rideRef = db.collection("rides").doc(rideId);
+  const dispatchRef = db.collection("driver_dispatch").doc(driverId);
   const result = await db.runTransaction(async (transaction) => {
     const rideSnapshot = await transaction.get(rideRef);
     if (!rideSnapshot.exists) {
@@ -1426,7 +2708,7 @@ exports.completeDriverRide = onCall(async (request) => {
     }
 
     const ride = rideSnapshot.data();
-    if (ride.driverId !== request.auth.uid) {
+    if (ride.driverId !== driverId) {
       throw new HttpsError("permission-denied", "This ride belongs to another driver.");
     }
     if (ride.status === "completed") {
@@ -1434,24 +2716,51 @@ exports.completeDriverRide = onCall(async (request) => {
         finalPrice: ride.finalPrice,
         driverPayout: ride.driverPayout,
         alreadyCompleted: true,
+        nextRideId: ride.nextRideId || null,
       };
     }
     if (ride.status !== "in_progress") {
       throw new HttpsError("failed-precondition", "Only an active ride can be completed.");
     }
 
-    const basePrice = Number(ride.price);
-    if (!Number.isFinite(basePrice) || basePrice < 0 || basePrice > 10000) {
+    const dispatchSnapshot = await transaction.get(dispatchRef);
+    const dispatch = dispatchSnapshot.exists ? dispatchSnapshot.data() : {};
+    if (dispatch.activeRideId && dispatch.activeRideId !== rideId) {
+      throw new HttpsError("failed-precondition", "Another ride is registered as active.");
+    }
+    const queuedRideId = dispatch.queuedRideId || null;
+    const queuedRideRef = queuedRideId ? db.collection("rides").doc(queuedRideId) : null;
+    const [queuedRideSnapshot, locationSnapshot, pricingSnapshot] = await Promise.all([
+      queuedRideRef ? transaction.get(queuedRideRef) : Promise.resolve(null),
+      transaction.get(db.collection("driver_locations").doc(driverId)),
+      transaction.get(db.collection("config").doc("pricing")),
+    ]);
+    const queuedRide = queuedRideSnapshot?.exists ? queuedRideSnapshot.data() : null;
+    const nextRideId = queuedRide
+      && queuedRide.status === "accepted"
+      && queuedRide.driverId === driverId
+      && queuedRide.driverIsFinishingRide === true
+      && queuedRide.queuedForRideId === rideId
+      ? queuedRideId
+      : null;
+
+    const clientPrice = Number(ride.price);
+    if (!Number.isFinite(clientPrice) || clientPrice < 0 || clientPrice > 10000) {
       throw new HttpsError("failed-precondition", "The ride price is invalid.");
     }
+    const rawBasePrice = Number(ride.basePrice);
+    const hasPromoDiscount = Number(ride.promoDiscount ?? 0) > 0;
+    const basePriceBeforePromo =
+      hasPromoDiscount && Number.isFinite(rawBasePrice) && rawBasePrice >= clientPrice
+        ? rawBasePrice
+        : clientPrice;
 
-    let commissionRate = 0.20;
+    let commissionRate = 0.15;
     let freeWaitMinutes = 2;
     let waitFeePerMinute = 0.50;
-    const pricingSnapshot = await transaction.get(db.collection("config").doc("pricing"));
     if (pricingSnapshot.exists) {
       const pricing = pricingSnapshot.data();
-      const configuredRate = Number(pricing.commission ?? 20) / 100;
+      const configuredRate = Number(pricing.commission ?? 15) / 100;
       if (Number.isFinite(configuredRate) && configuredRate >= 0 && configuredRate <= 1) {
         commissionRate = configuredRate;
       }
@@ -1466,23 +2775,658 @@ exports.completeDriverRide = onCall(async (request) => {
     }
 
     const waitFee = Math.max(0, waitTimeSeconds - freeWaitMinutes * 60) / 60 * waitFeePerMinute;
-    const finalPrice = Math.round((basePrice + waitFee) * 100) / 100;
-    const commissionAmount = Math.round(finalPrice * commissionRate * 100) / 100;
-    const driverPayout = Math.round((finalPrice - commissionAmount) * 100) / 100;
+    // Client pays price (after promo) + waitFee; driver payout is computed on basePrice (before promo)
+    // so promotional discounts are 100% funded by GMH and never deducted from the driver.
+    const finalPrice = Math.round((clientPrice + waitFee) * 100) / 100;
+    const baseFinalPrice = Math.round((basePriceBeforePromo + waitFee) * 100) / 100;
+    const gmhPromoSubsidy = Math.max(0, Math.round((baseFinalPrice - finalPrice) * 100) / 100);
+
+    // Guarantee ARPE minimum net payout of 9.00 € per ride whenever gross >= 9.00 €.
+    let commissionAmount = Math.round(baseFinalPrice * commissionRate * 100) / 100;
+    let driverPayout = Math.round((baseFinalPrice - commissionAmount) * 100) / 100;
+    if (!ride.groupId && baseFinalPrice >= 9.0 && driverPayout < 9.0) {
+      driverPayout = 9.0;
+      commissionAmount = Math.round((baseFinalPrice - driverPayout) * 100) / 100;
+    }
+    const netPlatformCommission = Math.round((commissionAmount - gmhPromoSubsidy) * 100) / 100;
+
+    // Safety check: > 200m from destination OR ride duration < 60s
+    const location = locationSnapshot.data() || {};
+    const finalLat = Number.isFinite(Number(driverLat))
+      ? Number(driverLat)
+      : Number.isFinite(Number(location.latitude))
+        ? Number(location.latitude)
+        : Number(ride.driverLat);
+    const finalLng = Number.isFinite(Number(driverLng))
+      ? Number(driverLng)
+      : Number.isFinite(Number(location.longitude))
+        ? Number(location.longitude)
+        : Number(ride.driverLng);
+    const destLat = Number(ride.destinationLat ?? ride.destination?.lat ?? ride.dropoff?.lat);
+    const destLng = Number(ride.destinationLng ?? ride.destination?.lng ?? ride.dropoff?.lng);
+
+    let dropoffDistanceMeters = null;
+    if (Number.isFinite(finalLat) && Number.isFinite(finalLng) &&
+        Number.isFinite(destLat) && Number.isFinite(destLng)) {
+      dropoffDistanceMeters = Math.round(haversineMeters(finalLat, finalLng, destLat, destLng));
+    }
+
+    let rideDurationSeconds = null;
+    if (ride.startedAt && typeof ride.startedAt.toMillis === "function") {
+      rideDurationSeconds = Math.max(0, Math.round((Date.now() - ride.startedAt.toMillis()) / 1000));
+    }
+
+    const farFromDropoff = dropoffDistanceMeters !== null && dropoffDistanceMeters > 200;
+    const earlyCompletion = rideDurationSeconds !== null && rideDurationSeconds < 60;
+    const safetyCheckRequired = farFromDropoff || earlyCompletion;
+    const safetyCheckReason = farFromDropoff && earlyCompletion
+      ? "both"
+      : farFromDropoff
+        ? "dropoff_distance"
+        : earlyCompletion
+          ? "early_completion"
+          : null;
 
     transaction.update(rideRef, {
       status: "completed",
       finalPrice,
+      baseFinalPrice,
+      originalFinalPrice: finalPrice,
+      originalGmhPromoSubsidy: gmhPromoSubsidy,
+      gmhPromoSubsidy,
       waitTimeSeconds,
       commissionRate,
       commissionAmount,
+      netPlatformCommission,
       driverPayout,
       completedAt: admin.firestore.FieldValue.serverTimestamp(),
+      nextRideId,
+      safetyCheckRequired,
+      safetyCheckReason,
+      safetyCheckStatus: safetyCheckRequired ? "pending_admin_review" : "none",
+      paymentReviewStatus: safetyCheckRequired ? "pending_admin_review" : "approved_full",
+      dropoffDistanceMeters,
+      rideDurationSeconds,
     });
-    return { finalPrice, driverPayout, alreadyCompleted: false };
+    if (nextRideId && queuedRideRef) {
+      const nextRideUpdate = {
+        driverIsFinishingRide: false,
+        queuedForRideId: null,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      };
+      if (Number.isFinite(Number(location.latitude))
+          && Number.isFinite(Number(location.longitude))) {
+        nextRideUpdate.driverLat = Number(location.latitude);
+        nextRideUpdate.driverLng = Number(location.longitude);
+      }
+      transaction.update(queuedRideRef, nextRideUpdate);
+    }
+    transaction.set(dispatchRef, {
+      activeRideId: nextRideId,
+      queuedRideId: null,
+      availabilityStatus: nextRideId ? "busy_to_pickup" : "online",
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true });
+    return {
+      finalPrice,
+      driverPayout,
+      alreadyCompleted: false,
+      nextRideId,
+      safetyCheckRequired,
+      safetyCheckReason,
+      dropoffDistanceMeters,
+      rideDurationSeconds,
+      clientId: ride.clientId || null,
+    };
   });
 
+  if (result.safetyCheckRequired && !result.alreadyCompleted && result.clientId) {
+    try {
+      const clientSnap = await db.collection("users").doc(result.clientId).get();
+      const token = clientSnap.data()?.fcmToken;
+      if (token) {
+        await sendFcmNotification({
+          tokenEntries: [{ collection: "users", docId: result.clientId, token }],
+          title: "Vérification de sécurité GMH VTC",
+          body: "Votre course vient de se terminer. Ouvrez l'application pour confirmer que tout s'est bien passé.",
+          data: {
+            type: "safety_check_required",
+            rideId,
+          },
+        });
+      }
+    } catch (e) {
+      console.error("safety_check_required FCM failed:", e);
+    }
+  }
+
   return result;
+});
+
+exports.submitRideSafetyCheck = onCall({ invoker: "public" }, async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Authentication is required.");
+  }
+  const { rideId, role, status, incidentType = "", note = "" } = request.data || {};
+  if (typeof rideId !== "string" || !rideId ||
+      !["driver", "client"].includes(role) ||
+      !["ok", "incident"].includes(status)) {
+    throw new HttpsError("invalid-argument", "Invalid safety check payload.");
+  }
+
+  const db = admin.firestore();
+  const uid = request.auth.uid;
+  const rideRef = db.collection("rides").doc(rideId);
+  const rideSnap = await rideRef.get();
+  if (!rideSnap.exists) {
+    throw new HttpsError("not-found", "Ride not found.");
+  }
+  const ride = rideSnap.data() || {};
+  if (role === "driver" && ride.driverId !== uid) {
+    throw new HttpsError("permission-denied", "Not your ride.");
+  }
+  if (role === "client" && ride.clientId !== uid) {
+    throw new HttpsError("permission-denied", "Not your ride.");
+  }
+
+  const safeIncidentType = String(incidentType || "").trim().slice(0, 120);
+  const safeNote = String(note || "").trim().slice(0, 500);
+  const fieldName = role === "driver" ? "safetyCheckDriverResponse" : "safetyCheckClientResponse";
+
+  const responsePayload = {
+    status,
+    incidentType: status === "incident" ? safeIncidentType : null,
+    note: status === "incident" ? safeNote : null,
+    submittedAt: admin.firestore.FieldValue.serverTimestamp(),
+  };
+
+  let resolvedStatus = "pending_admin_review";
+  await db.runTransaction(async (transaction) => {
+    const snap = await transaction.get(rideRef);
+    const current = snap.data() || {};
+    const driverResp = role === "driver" ? responsePayload : current.safetyCheckDriverResponse;
+    const clientResp = role === "client" ? responsePayload : current.safetyCheckClientResponse;
+    const bothOk = driverResp?.status === "ok" && clientResp?.status === "ok";
+    resolvedStatus = bothOk ? "resolved_ok" : "pending_admin_review";
+    transaction.update(rideRef, {
+      [fieldName]: responsePayload,
+      safetyCheckStatus: resolvedStatus,
+      paymentReviewStatus: bothOk ? "approved_full" : "pending_admin_review",
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+  });
+
+  if (status === "incident") {
+    const roleLabel = role === "driver" ? "Chauffeur" : "Client";
+    await db.collection("notifications").add({
+      type: "safety_incident",
+      severity: "high",
+      title: `Incident signalé (${roleLabel})`,
+      body: `Course ${rideId.slice(0, 8)} : ${safeIncidentType || "Autre"}${safeNote ? ` — ${safeNote}` : ""}`,
+      rideId,
+      reportedBy: uid,
+      reportedRole: role,
+      incidentType: safeIncidentType || "Autre",
+      note: safeNote,
+      read: false,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+  }
+
+  return { ok: true, rideId, role, status, safetyCheckStatus: resolvedStatus };
+});
+
+exports.autoResolvePendingSafetyChecks = onSchedule("every 60 minutes", async () => {
+  const db = admin.firestore();
+  const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+  const snap = await db.collection("rides")
+    .where("status", "==", "completed")
+    .where("paymentReviewStatus", "==", "pending_admin_review")
+    .limit(100)
+    .get();
+
+  let resolvedCount = 0;
+  for (const docSnap of snap.docs) {
+    const ride = docSnap.data() || {};
+    const completedMs = ride.completedAt?.toMillis?.();
+    if (!Number.isFinite(completedMs) || completedMs > cutoffMs) continue;
+    const driverOk = ride.safetyCheckDriverResponse?.status === "ok";
+    const clientReportedIncident = ride.safetyCheckClientResponse?.status === "incident";
+    if (!driverOk || clientReportedIncident) continue;
+
+    await docSnap.ref.update({
+      safetyCheckStatus: "auto_resolved_24h",
+      paymentReviewStatus: "approved_full",
+      autoResolvedAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    resolvedCount += 1;
+  }
+  if (resolvedCount > 0) {
+    console.log(`autoResolvePendingSafetyChecks: auto-approved ${resolvedCount} ride(s) after 24h.`);
+  }
+});
+
+exports.resolveRidePaymentReview = onCall({ invoker: "public" }, async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Authentication is required.");
+  }
+  const { rideId, decision } = request.data || {};
+  if (typeof rideId !== "string" || !rideId || !["full", "half", "none"].includes(decision)) {
+    throw new HttpsError("invalid-argument", "Décision de paiement invalide.");
+  }
+
+  const db = admin.firestore();
+  const uid = request.auth.uid;
+  if (!(await isAuthorizedAdmin(request.auth, db))) {
+    throw new HttpsError("permission-denied", "Action réservée aux administrateurs.");
+  }
+
+  const factorMap = { full: 1.0, half: 0.5, none: 0.0 };
+  const statusMap = {
+    full: "approved_full",
+    half: "approved_half",
+    none: "rejected_none",
+  };
+  const factor = factorMap[decision];
+  const paymentReviewStatus = statusMap[decision];
+
+  const rideRef = db.collection("rides").doc(rideId);
+  return db.runTransaction(async (transaction) => {
+    const snap = await transaction.get(rideRef);
+    if (!snap.exists) {
+      throw new HttpsError("not-found", "Course introuvable.");
+    }
+    const ride = snap.data() || {};
+    const settledStatus = ride.paymentSettlement?.status;
+    if (["transferred", "offset_by_cash_commission", "cancelled_by_admin"].includes(settledStatus)) {
+      throw new HttpsError("failed-precondition", "Cette course a déjà été réglée sur Stripe.");
+    }
+
+    const baseFinal = Number(ride.originalFinalPrice ?? ride.finalPrice ?? ride.price ?? 0);
+    const origSubsidy = Number(ride.originalGmhPromoSubsidy ?? ride.gmhPromoSubsidy ?? 0);
+    const commissionRate = Number.isFinite(Number(ride.commissionRate))
+      ? Number(ride.commissionRate)
+      : 0.15;
+    const adjustedPrice = Math.round(baseFinal * factor * 100) / 100;
+    const adjustedSubsidy = Math.round(origSubsidy * factor * 100) / 100;
+    const adjustedGross = Math.round((adjustedPrice + adjustedSubsidy) * 100) / 100;
+    const commissionAmount = Math.round(adjustedGross * commissionRate * 100) / 100;
+    const driverPayout = Math.round((adjustedGross - commissionAmount) * 100) / 100;
+    const netPlatformCommission = Math.round((commissionAmount - adjustedSubsidy) * 100) / 100;
+
+    transaction.update(rideRef, {
+      originalFinalPrice: baseFinal,
+      originalGmhPromoSubsidy: origSubsidy,
+      finalPrice: adjustedPrice,
+      baseFinalPrice: adjustedGross,
+      gmhPromoSubsidy: adjustedSubsidy,
+      commissionAmount,
+      netPlatformCommission,
+      driverPayout,
+      safetyCheckStatus: "resolved_by_admin",
+      paymentReviewStatus,
+      reviewedBy: uid,
+      reviewedAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    return {
+      rideId,
+      decision,
+      paymentReviewStatus,
+      finalPrice: adjustedPrice,
+      commissionAmount,
+      driverPayout,
+    };
+  });
+});
+
+async function getCoveredCardCents(stripe, ride) {
+  if (!stripe || ride.paymentMethod === "Espèces" || !ride.paymentIntentId) {
+    return Math.round(Number(ride.price ?? 0) * 100);
+  }
+  const extraIds = Array.isArray(ride.extraPaymentIntentIds) ? ride.extraPaymentIntentIds : [];
+  const ids = [...new Set([ride.paymentIntentId, ...extraIds, ride.balancePaymentIntentId].filter(Boolean))];
+  let covered = 0;
+  for (const id of ids) {
+    try {
+      const intent = await stripe.paymentIntents.retrieve(id);
+      if (intent.status === "requires_capture") {
+        covered += Number(intent.amount_capturable ?? intent.amount ?? 0);
+      } else if (intent.status === "succeeded") {
+        covered += Number(intent.amount_received ?? intent.amount ?? 0);
+      }
+    } catch (e) {
+      console.warn("getCoveredCardCents retrieve warning:", id, e?.message);
+    }
+  }
+  return covered;
+}
+
+async function resolveRideOriginalPromo(db, ride) {
+  if (ride.promoId) {
+    try {
+      const promoSnap = await db.collection("promo_codes").doc(ride.promoId).get();
+      if (promoSnap.exists) {
+        const d = promoSnap.data() || {};
+        return {
+          discountPercent: Number(d.discountPercent ?? 0),
+          discountFixed: Number(d.discountFixed ?? 0),
+        };
+      }
+    } catch (_) {
+      // Fallback below
+    }
+  }
+  const discount = Number(ride.promoDiscount ?? 0);
+  if (Number.isFinite(discount) && discount > 0) {
+    return { discountPercent: 0, discountFixed: discount };
+  }
+  return null;
+}
+
+async function computeDestinationChangeQuote(db, ride, destination, stripe = null) {
+  const destLat = Number(destination?.lat);
+  const destLng = Number(destination?.lng);
+  const destAddress = String(destination?.address || "").trim().slice(0, 240);
+  if (!Number.isFinite(destLat) || !Number.isFinite(destLng) || !destAddress) {
+    throw new HttpsError("invalid-argument", "Destination invalide.");
+  }
+  const pickupLat = Number(ride.pickupLat ?? ride.pickup?.lat);
+  const pickupLng = Number(ride.pickupLng ?? ride.pickup?.lng);
+  if (!Number.isFinite(pickupLat) || !Number.isFinite(pickupLng)) {
+    throw new HttpsError("failed-precondition", "Point de départ introuvable.");
+  }
+
+  const route = await routeGeometry([
+    { lat: pickupLat, lng: pickupLng },
+    { lat: destLat, lng: destLng },
+  ]);
+  const { calculateQuote, resolveVehicles } = require("./pricing");
+  const pricingSnap = await db.collection("config").doc("pricing").get();
+  const config = pricingSnap.exists ? pricingSnap.data() || {} : {};
+  const vehicles = resolveVehicles(config);
+  const vehicleId = resolveVehicleIdFromRide(ride);
+  const promo = await resolveRideOriginalPromo(db, ride);
+  const originalSurge = Number.isFinite(Number(ride.surge)) && Number(ride.surge) >= 1
+    ? Number(ride.surge)
+    : undefined;
+
+  const quote = calculateQuote({
+    vehicles,
+    vehicleId: vehicles.some((v) => v.id === vehicleId) ? vehicleId : "eco",
+    distanceKm: route.distanceKm,
+    durationMinutes: route.durationMinutes,
+    passengers: Math.max(1, Math.floor(Number(ride.passengers ?? 1))),
+    promo,
+    surgeOverride: originalSurge,
+    now: new Date(),
+  });
+
+  const oldPrice = Number(ride.price ?? 0);
+  const newPrice = Math.round((quote.priceCents / 100) * 100) / 100;
+  const isCardRide = ride.paymentMethod !== "Espèces" && Boolean(ride.paymentIntentId);
+  const coveredCents = isCardRide
+    ? await getCoveredCardCents(stripe, ride)
+    : quote.priceCents;
+  const extraCentsToPay = isCardRide ? Math.max(0, quote.priceCents - coveredCents) : 0;
+
+  return {
+    oldPrice,
+    newPrice,
+    basePrice: Math.round((quote.basePriceCents / 100) * 100) / 100,
+    promoDiscount: Math.round((quote.promoDiscountCents / 100) * 100) / 100,
+    priceDiff: Math.round((newPrice - oldPrice) * 100) / 100,
+    distanceKm: Math.round(route.distanceKm * 100) / 100,
+    durationMins: Math.max(1, Math.round(route.durationMinutes)),
+    destinationAddress: destAddress,
+    destinationLat: destLat,
+    destinationLng: destLng,
+    points: route.points,
+    coveredCents,
+    extraCentsToPay,
+    requiresExtraPayment: extraCentsToPay > 0,
+  };
+}
+
+exports.previewRideDestinationChange = onCall({ secrets: [stripeSecretKey], invoker: "public" }, async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Authentication is required.");
+  }
+  const { rideId, destination } = request.data || {};
+  if (typeof rideId !== "string" || !rideId) {
+    throw new HttpsError("invalid-argument", "Ride ID required.");
+  }
+  const db = admin.firestore();
+  const rideSnap = await db.collection("rides").doc(rideId).get();
+  if (!rideSnap.exists) {
+    throw new HttpsError("not-found", "Course introuvable.");
+  }
+  const ride = rideSnap.data() || {};
+  if (ride.clientId !== request.auth.uid) {
+    throw new HttpsError("permission-denied", "Cette course ne vous appartient pas.");
+  }
+  if (!["accepted", "arrived", "in_progress"].includes(ride.status)) {
+    throw new HttpsError("failed-precondition", "La destination ne peut plus être modifiée.");
+  }
+  const stripe = ride.paymentMethod !== "Espèces" && ride.paymentIntentId ? getStripe() : null;
+  return computeDestinationChangeQuote(db, ride, destination, stripe);
+});
+
+exports.createDestinationChangePayment = onCall({ secrets: [stripeSecretKey], invoker: "public" }, async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Authentication is required.");
+  }
+  const { rideId, destination, platform = "mobile", returnUrl } = request.data || {};
+  if (typeof rideId !== "string" || !rideId) {
+    throw new HttpsError("invalid-argument", "Ride ID required.");
+  }
+  const db = admin.firestore();
+  const rideSnap = await db.collection("rides").doc(rideId).get();
+  if (!rideSnap.exists) {
+    throw new HttpsError("not-found", "Course introuvable.");
+  }
+  const ride = rideSnap.data() || {};
+  if (ride.clientId !== request.auth.uid) {
+    throw new HttpsError("permission-denied", "Cette course ne vous appartient pas.");
+  }
+  if (!["accepted", "arrived", "in_progress"].includes(ride.status)) {
+    throw new HttpsError("failed-precondition", "La destination ne peut plus être modifiée.");
+  }
+  if (ride.paymentMethod === "Espèces" || !ride.paymentIntentId) {
+    return { extraCentsToPay: 0, requiresExtraPayment: false };
+  }
+
+  const stripe = getStripe();
+  const calc = await computeDestinationChangeQuote(db, ride, destination, stripe);
+  if (calc.extraCentsToPay < 50) {
+    // Stripe minimum charge is 50 cents EUR.
+    return { extraCentsToPay: 0, requiresExtraPayment: false };
+  }
+
+  const customer = await getOrCreateStripeCustomer(stripe, request.auth.uid, request.auth.token.email);
+
+  if (platform === "web") {
+    const returnBase = resolveWebReturnBase(returnUrl);
+    const session = await stripe.checkout.sessions.create({
+      mode: "payment",
+      customer: customer.id,
+      line_items: [{
+        price_data: {
+          currency: "eur",
+          unit_amount: calc.extraCentsToPay,
+          product_data: {
+            name: "Supplément changement de destination — GMH VTC",
+            description: calc.destinationAddress,
+          },
+        },
+        quantity: 1,
+      }],
+      payment_intent_data: {
+        capture_method: "manual",
+        metadata: {
+          userId: request.auth.uid,
+          rideId,
+          purpose: "destination_change",
+        },
+      },
+      metadata: {
+        userId: request.auth.uid,
+        rideId,
+        purpose: "destination_change",
+      },
+      success_url: `${returnBase}?dest_checkout=success&session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${returnBase}?dest_checkout=cancel`,
+    });
+    return {
+      requiresExtraPayment: true,
+      extraCentsToPay: calc.extraCentsToPay,
+      url: session.url,
+      sessionId: session.id,
+    };
+  }
+
+  const intent = await stripe.paymentIntents.create({
+    amount: calc.extraCentsToPay,
+    currency: "eur",
+    customer: customer.id,
+    capture_method: "manual",
+    automatic_payment_methods: { enabled: true },
+    metadata: {
+      userId: request.auth.uid,
+      rideId,
+      purpose: "destination_change",
+    },
+  });
+  const ephemeralKey = await stripe.ephemeralKeys.create(
+    { customer: customer.id },
+    { apiVersion: "2023-10-16" },
+  );
+
+  return {
+    requiresExtraPayment: true,
+    extraCentsToPay: calc.extraCentsToPay,
+    clientSecret: intent.client_secret,
+    paymentIntentId: intent.id,
+    customer: customer.id,
+    ephemeralKey: ephemeralKey.secret,
+  };
+});
+
+exports.confirmRideDestinationChange = onCall({ secrets: [stripeSecretKey], invoker: "public" }, async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Authentication is required.");
+  }
+  const { rideId, destination, extraPaymentIntentId, checkoutSessionId } = request.data || {};
+  if (typeof rideId !== "string" || !rideId) {
+    throw new HttpsError("invalid-argument", "Ride ID required.");
+  }
+  const db = admin.firestore();
+  const rideRef = db.collection("rides").doc(rideId);
+  const rideSnap = await rideRef.get();
+  if (!rideSnap.exists) {
+    throw new HttpsError("not-found", "Course introuvable.");
+  }
+  const ride = rideSnap.data() || {};
+  if (ride.clientId !== request.auth.uid) {
+    throw new HttpsError("permission-denied", "Cette course ne vous appartient pas.");
+  }
+  if (!["accepted", "arrived", "in_progress"].includes(ride.status)) {
+    throw new HttpsError("failed-precondition", "La destination ne peut plus être modifiée.");
+  }
+
+  const isCardRide = ride.paymentMethod !== "Espèces" && Boolean(ride.paymentIntentId);
+  const stripe = isCardRide ? getStripe() : null;
+  const calc = await computeDestinationChangeQuote(db, ride, destination, stripe);
+
+  let verifiedExtraPiId = null;
+  if (isCardRide && calc.extraCentsToPay >= 50) {
+    let piId = typeof extraPaymentIntentId === "string" ? extraPaymentIntentId : null;
+    if (!piId && typeof checkoutSessionId === "string" && checkoutSessionId) {
+      const session = await stripe.checkout.sessions.retrieve(checkoutSessionId);
+      if (session.metadata?.userId !== request.auth.uid || session.metadata?.rideId !== rideId) {
+        throw new HttpsError("permission-denied", "Session de paiement invalide.");
+      }
+      piId = typeof session.payment_intent === "string"
+        ? session.payment_intent
+        : session.payment_intent?.id || null;
+    }
+    if (!piId) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Veuillez autoriser le supplément par carte avant de confirmer la nouvelle destination.",
+      );
+    }
+    const intent = await stripe.paymentIntents.retrieve(piId);
+    if (intent.metadata?.userId && intent.metadata.userId !== request.auth.uid) {
+      throw new HttpsError("permission-denied", "Paiement complémentaire non autorisé.");
+    }
+    if (!["requires_capture", "succeeded"].includes(intent.status) || intent.currency !== "eur") {
+      throw new HttpsError("failed-precondition", "L'autorisation du supplément n'a pas été confirmée.");
+    }
+    const intentCents = intent.status === "requires_capture"
+      ? Number(intent.amount_capturable ?? intent.amount ?? 0)
+      : Number(intent.amount_received ?? intent.amount ?? 0);
+    if (intentCents < calc.extraCentsToPay) {
+      throw new HttpsError("failed-precondition", "Le montant autorisé est insuffisant pour ce trajet.");
+    }
+    verifiedExtraPiId = intent.id;
+  }
+
+  const previousAddress = ride.destinationAddress || ride.destination?.address || "";
+
+  await rideRef.update({
+    previousPrice: calc.oldPrice,
+    previousDestinationAddress: previousAddress,
+    destination: {
+      lat: calc.destinationLat,
+      lng: calc.destinationLng,
+      address: calc.destinationAddress,
+    },
+    dropoff: {
+      lat: calc.destinationLat,
+      lng: calc.destinationLng,
+      address: calc.destinationAddress,
+    },
+    destinationAddress: calc.destinationAddress,
+    destinationLat: calc.destinationLat,
+    destinationLng: calc.destinationLng,
+    price: calc.newPrice,
+    basePrice: calc.basePrice,
+    promoDiscount: calc.promoDiscount,
+    distanceKm: calc.distanceKm,
+    durationMins: calc.durationMins,
+    ...(verifiedExtraPiId ? {
+      extraPaymentIntentIds: admin.firestore.FieldValue.arrayUnion(verifiedExtraPiId),
+    } : {}),
+    destinationChangeCount: admin.firestore.FieldValue.increment(1),
+    destinationChangedAt: admin.firestore.FieldValue.serverTimestamp(),
+    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+  });
+
+  if (ride.driverId) {
+    try {
+      const driverSnap = await db.collection("drivers").doc(ride.driverId).get();
+      const token = driverSnap.data()?.fcmToken;
+      if (token) {
+        await sendFcmNotification({
+          tokenEntries: [{ collection: "drivers", docId: ride.driverId, token }],
+          title: "Destination modifiée",
+          body: `${calc.destinationAddress} — Nouveau tarif : ${calc.newPrice.toFixed(2)} €`,
+          data: {
+            type: "destination_changed",
+            rideId,
+            newPrice: String(calc.newPrice),
+          },
+        });
+      }
+    } catch (e) {
+      console.error("destination_changed FCM failed:", e);
+    }
+  }
+
+  return calc;
 });
 
 exports.validatePromoCode = onCall(async (request) => {
@@ -1620,7 +3564,7 @@ function getParisDateKeyAndStart(now = new Date()) {
   return { todayKey, startOfDay: new Date(startUtcMs) };
 }
 
-exports.claimDailyQuestBonus = onCall(async (request) => {
+exports.claimDailyQuestBonus = onCall({ secrets: [stripeSecretKey] }, async (request) => {
   if (!request.auth) {
     throw new HttpsError("unauthenticated", "Authentication is required.");
   }
@@ -1632,6 +3576,11 @@ exports.claimDailyQuestBonus = onCall(async (request) => {
   if (!driverSnap.exists) {
     throw new HttpsError("permission-denied", "Driver profile required.");
   }
+
+  const driverData = driverSnap.data() || {};
+  const driverName = `${driverData.firstName || ""} ${driverData.lastName || ""}`.trim()
+    || driverData.email
+    || "";
 
   const settingsSnap = await db.collection("settings").doc("global").get();
   const settingsData = settingsSnap.exists ? settingsSnap.data() || {} : {};
@@ -1692,6 +3641,8 @@ exports.claimDailyQuestBonus = onCall(async (request) => {
     transaction.set(bonusRideRef, {
       id: bonusRideRef.id,
       driverId: uid,
+      driverName,
+      clientName: "Système — Quête journalière",
       status: "completed",
       price: 0,
       finalPrice: 0,
@@ -1703,9 +3654,58 @@ exports.claimDailyQuestBonus = onCall(async (request) => {
       dropoff: { address: "Quête Atteinte" },
       destination: { address: "Quête Atteinte" },
       paymentMethod: "Bonus",
+      paymentSettlement: {
+        status: "bonus_manual",
+        payout: Math.round(bonus * 100),
+      },
     });
     return { awarded: true, bonus, completedCount, target };
   });
+
+  if (outcome.awarded && driverData.stripeAccountId) {
+    const bonusCents = Math.round(outcome.bonus * 100);
+    if (Number.isSafeInteger(bonusCents) && bonusCents > 0) {
+      try {
+        const stripe = getStripe();
+        const transfer = await stripe.transfers.create(
+          {
+            amount: bonusCents,
+            currency: "eur",
+            destination: driverData.stripeAccountId,
+            transfer_group: bonusRideRef.id,
+            metadata: {
+              type: "daily_quest_bonus",
+              driverId: uid,
+              questDate: todayKey,
+            },
+          },
+          { idempotencyKey: `quest-bonus-${uid}-${todayKey}` },
+        );
+        await bonusRideRef.update({
+          stripeTransferId: transfer.id,
+          paymentSettlement: {
+            status: "transferred",
+            payout: bonusCents,
+            transferIds: [transfer.id],
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+        });
+        return { ...outcome, stripeTransferId: transfer.id, payoutStatus: "transferred" };
+      } catch (err) {
+        console.warn("Daily quest Stripe transfer failed, falling back to manual:", err?.message);
+        await bonusRideRef.update({
+          paymentSettlement: {
+            status: "bonus_manual",
+            payout: bonusCents,
+            reason: "stripe_transfer_failed",
+            error: String(err?.message || err).slice(0, 200),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+        });
+        return { ...outcome, payoutStatus: "bonus_manual" };
+      }
+    }
+  }
 
   return outcome;
 });

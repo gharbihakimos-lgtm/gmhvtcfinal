@@ -1,10 +1,14 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../theme/app_theme.dart';
 import '../main.dart';
 import 'profile_screen.dart';
+import '../services/navigation_service.dart';
 import '../services/ride_alert_service.dart';
+import '../services/storage_service.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -19,6 +23,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _reservationSound = true;
   bool _autoAccept = false;
   bool _vibrationEnabled = true;
+  bool _requirePinCode = false;
 
   // Préférences de Navigation (Nouveau)
   String _selectedNavigation = 'Waze';
@@ -47,41 +52,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _loadAlertPreferences() async {
     final alertService = RideAlertService.instance;
     await alertService.loadPreferences();
+    final navApp = await NavigationService.getPreferredApp();
+    bool requirePin = false;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) {
+      try {
+        final doc = await FirebaseFirestore.instance
+            .collection('drivers')
+            .doc(uid)
+            .get();
+        requirePin = doc.data()?['requirePinCode'] == true;
+      } catch (_) {}
+    }
     if (mounted) {
       setState(() {
         _radarSound = alertService.soundEnabled;
         _vibrationEnabled = alertService.vibrationEnabled;
         _notificationVolume = alertService.volume;
         _selectedRingtone = alertService.ringtone;
+        _selectedNavigation = navApp;
+        _requirePinCode = requirePin;
       });
     }
   }
 
-  // Choix du Véhicule (Nouveau)
-  String _selectedVehicle = 'Peugeot 508 Hybrid (AA-123-BB)';
-  List<Map<String, dynamic>> _vehicles = [
-    {
-      'id': 'Peugeot 508 Hybrid (AA-123-BB)',
-      'model': 'Peugeot 508 Hybrid',
-      'plate': 'AA-123-BB',
-      'category': 'Berline',
-      'icon': Icons.directions_car,
-    },
-    {
-      'id': 'Mercedes-Benz Classe V (CC-456-DD)',
-      'model': 'Mercedes-Benz Classe V',
-      'plate': 'CC-456-DD',
-      'category': 'Van',
-      'icon': Icons.airport_shuttle,
-    },
-    {
-      'id': 'Tesla Model S Plaid (EE-789-FF)',
-      'model': 'Tesla Model S Plaid',
-      'plate': 'EE-789-FF',
-      'category': 'VIP Premium',
-      'icon': Icons.stars,
-    },
-  ];
+  Future<void> _togglePinSetting(bool value) async {
+    setState(() => _requirePinCode = value);
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+    try {
+      await FirebaseFirestore.instance
+          .collection('drivers')
+          .doc(uid)
+          .set({'requirePinCode': value}, SetOptions(merge: true));
+    } catch (e) {
+      debugPrint('Erreur mise à jour code PIN: $e');
+    }
+  }
+
+  // Véhicule actif (chargé depuis Firestore drivers/{uid}/vehicles)
+  String _selectedVehicle = '';
 
   void _showDeleteAccountDialog() {
     showDialog(
@@ -312,16 +322,44 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   void _showAddVehicleDialog() {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+    final brandCtrl = TextEditingController();
     final modelCtrl = TextEditingController();
     final plateCtrl = TextEditingController();
-    String selectedCat = 'Berline';
-    final categories = ['Berline', 'Van', 'VIP Premium'];
+    String selectedCat = 'Éco';
+    final categories = ['Éco', 'Élec', 'Confort', 'Premium', 'Van'];
+    final Map<String, PlatformFile?> pickedDocs = {
+      'carte_grise': null,
+      'assurance_onereuse': null,
+      'macaron': null,
+      'car_photo': null,
+    };
+    const docLabels = {
+      'carte_grise': 'Carte grise *',
+      'assurance_onereuse': 'Assurance à titre onéreux *',
+      'macaron': 'Macaron VTC *',
+      'car_photo': 'Photo du véhicule *',
+    };
+    bool isUploading = false;
 
     showDialog(
       context: context,
-      builder: (context) {
+      barrierDismissible: !isUploading,
+      builder: (dialogCtx) {
         return StatefulBuilder(
           builder: (context, setDialogState) {
+            Future<void> pickDoc(String key) async {
+              final res = await FilePicker.pickFiles(
+                type: FileType.custom,
+                allowedExtensions: ['pdf', 'jpg', 'jpeg', 'png'],
+                withData: true,
+              );
+              if (res != null && res.files.single.bytes != null) {
+                setDialogState(() => pickedDocs[key] = res.files.single);
+              }
+            }
+
             return AlertDialog(
               backgroundColor: context.surface,
               shape: RoundedRectangleBorder(
@@ -339,53 +377,61 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    TextField(
-                      controller: modelCtrl,
+                    Text(
+                      'Votre véhicule sera envoyé à l’administration pour validation avant de pouvoir être utilisé.',
                       style: TextStyle(
-                        color: context.textPrimary,
-                        fontSize: 14,
-                        fontWeight: FontWeight.bold,
-                      ),
-                      decoration: InputDecoration(
-                        labelText: 'Modèle (ex: Audi A6)',
-                        labelStyle: TextStyle(
-                          color: context.textSecondary,
-                          fontSize: 12,
-                        ),
-                        enabledBorder: UnderlineInputBorder(
-                          borderSide: BorderSide(color: context.divider),
-                        ),
-                        focusedBorder: UnderlineInputBorder(
-                          borderSide: BorderSide(color: context.primary),
-                        ),
+                        color: context.textSecondary,
+                        fontSize: 12,
                       ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: brandCtrl,
+                      decoration: InputDecoration(
+                        labelText: 'Marque * (ex: Mercedes)',
+                        labelStyle: TextStyle(color: context.textSecondary, fontSize: 12),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: modelCtrl,
+                      decoration: InputDecoration(
+                        labelText: 'Modèle * (ex: Classe E)',
+                        labelStyle: TextStyle(color: context.textSecondary, fontSize: 12),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
                     TextField(
                       controller: plateCtrl,
                       textCapitalization: TextCapitalization.characters,
-                      style: TextStyle(
-                        color: context.textPrimary,
-                        fontSize: 14,
-                        fontWeight: FontWeight.bold,
-                      ),
                       decoration: InputDecoration(
-                        labelText: 'Immatriculation (ex: AA-123-BB)',
-                        labelStyle: TextStyle(
-                          color: context.textSecondary,
-                          fontSize: 12,
-                        ),
-                        enabledBorder: UnderlineInputBorder(
-                          borderSide: BorderSide(color: context.divider),
-                        ),
-                        focusedBorder: UnderlineInputBorder(
-                          borderSide: BorderSide(color: context.primary),
-                        ),
+                        labelText: 'Immatriculation * (ex: AA-123-BB)',
+                        labelStyle: TextStyle(color: context.textSecondary, fontSize: 12),
                       ),
                     ),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 16),
                     Text(
-                      'Gamme du Véhicule',
+                      'Catégorie demandée',
+                      style: TextStyle(
+                        color: context.textSecondary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    DropdownButtonFormField<String>(
+                      dropdownColor: context.surface,
+                      value: selectedCat,
+                      items: categories
+                          .map((cat) => DropdownMenuItem(value: cat, child: Text(cat)))
+                          .toList(),
+                      onChanged: (val) {
+                        if (val != null) setDialogState(() => selectedCat = val);
+                      },
+                    ),
+                    const SizedBox(height: 16),
+                    Text(
+                      'Pièces justificatives obligatoires',
                       style: TextStyle(
                         color: context.textSecondary,
                         fontSize: 12,
@@ -393,52 +439,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    DropdownButtonFormField<String>(
-                      dropdownColor: context.surface,
-                      value: selectedCat,
-                      decoration: InputDecoration(
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 4,
+                    ...docLabels.entries.map((entry) {
+                      final file = pickedDocs[entry.key];
+                      return ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          file != null ? Icons.check_circle : Icons.upload_file,
+                          color: file != null ? Colors.green : context.primary,
                         ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                          borderSide: BorderSide(color: context.divider),
+                        title: Text(
+                          entry.value,
+                          style: TextStyle(
+                            color: context.textPrimary,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                          borderSide: BorderSide(color: context.primary),
+                        subtitle: Text(
+                          file != null ? file.name : 'PDF, JPG ou PNG (max 10 Mo)',
+                          style: TextStyle(color: context.textSecondary, fontSize: 11),
+                          overflow: TextOverflow.ellipsis,
                         ),
-                      ),
-                      style: TextStyle(
-                        color: context.textPrimary,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14,
-                      ),
-                      items: categories
-                          .map(
-                            (cat) =>
-                                DropdownMenuItem(value: cat, child: Text(cat)),
-                          )
-                          .toList(),
-                      onChanged: (val) {
-                        if (val != null) {
-                          setDialogState(() => selectedCat = val);
-                        }
-                      },
-                    ),
+                        onTap: isUploading ? null : () => pickDoc(entry.key),
+                      );
+                    }),
                   ],
                 ),
               ),
               actions: [
                 TextButton(
-                  onPressed: () => Navigator.pop(context),
+                  onPressed: isUploading ? null : () => Navigator.pop(dialogCtx),
                   child: Text(
                     'Annuler',
-                    style: TextStyle(
-                      color: context.textSecondary,
-                      fontWeight: FontWeight.w600,
-                    ),
+                    style: TextStyle(color: context.textSecondary, fontWeight: FontWeight.w600),
                   ),
                 ),
                 ElevatedButton(
@@ -450,33 +484,75 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     elevation: 0,
                   ),
-                  onPressed: () {
-                    final model = modelCtrl.text.trim();
-                    final plate = plateCtrl.text.trim().toUpperCase();
-                    if (model.isNotEmpty && plate.isNotEmpty) {
-                      final newId = '$model ($plate)';
-                      final icon = selectedCat == 'Van'
-                          ? Icons.airport_shuttle
-                          : (selectedCat == 'VIP Premium'
-                                ? Icons.stars
-                                : Icons.directions_car);
-
-                      setState(() {
-                        _vehicles.add({
-                          'id': newId,
-                          'model': model,
-                          'plate': plate,
-                          'category': selectedCat,
-                          'icon': icon,
-                        });
-                        _selectedVehicle = newId;
-                      });
-                      Navigator.pop(context);
-                    }
-                  },
-                  child: const Text(
-                    'Ajouter',
-                    style: TextStyle(fontWeight: FontWeight.bold),
+                  onPressed: isUploading
+                      ? null
+                      : () async {
+                          final brand = brandCtrl.text.trim();
+                          final model = modelCtrl.text.trim();
+                          final plate = plateCtrl.text.trim().toUpperCase();
+                          final missingDoc = pickedDocs.values.any((f) => f == null || f.bytes == null);
+                          if (brand.isEmpty || model.isEmpty || plate.isEmpty || missingDoc) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Veuillez remplir tous les champs et fournir les 4 documents requis.'),
+                                backgroundColor: Colors.orange,
+                              ),
+                            );
+                            return;
+                          }
+                          setDialogState(() => isUploading = true);
+                          try {
+                            final vehicleRef = FirebaseFirestore.instance
+                                .collection('drivers')
+                                .doc(user.uid)
+                                .collection('vehicles')
+                                .doc();
+                            final storage = StorageService();
+                            final Map<String, String> urls = {};
+                            for (final entry in pickedDocs.entries) {
+                              final f = entry.value!;
+                              final ext = '.${(f.extension ?? 'jpg').toLowerCase()}';
+                              urls[entry.key] = await storage.uploadDriverDocument(
+                                uid: user.uid,
+                                docType: 'vehicle_${vehicleRef.id}_${entry.key}',
+                                fileBytes: f.bytes!,
+                                extension: ext,
+                              );
+                            }
+                            await vehicleRef.set({
+                              'brand': brand,
+                              'model': model,
+                              'registration': plate,
+                              'category': selectedCat,
+                              'documents': urls,
+                              'status': 'pending',
+                              'createdAt': FieldValue.serverTimestamp(),
+                              'updatedAt': FieldValue.serverTimestamp(),
+                            });
+                            if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                            if (mounted) {
+                              ScaffoldMessenger.of(this.context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('Véhicule envoyé pour validation par l’administrateur.'),
+                                  backgroundColor: Colors.green,
+                                ),
+                              );
+                            }
+                          } catch (e) {
+                            setDialogState(() => isUploading = false);
+                            if (mounted) {
+                              ScaffoldMessenger.of(this.context).showSnackBar(
+                                SnackBar(
+                                  content: Text('Erreur lors de l’envoi : $e'),
+                                  backgroundColor: Colors.redAccent,
+                                ),
+                              );
+                            }
+                          }
+                        },
+                  child: Text(
+                    isUploading ? 'Envoi…' : 'Soumettre',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
                   ),
                 ),
               ],
@@ -544,40 +620,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _buildSectionHeader('Apparence'),
             _buildSettingsCard(
               children: [
-                ValueListenableBuilder<ThemeMode>(
-                  valueListenable: themeNotifier,
-                  builder: (context, currentMode, _) {
-                    final isDark = currentMode == ThemeMode.dark;
-                    return ListTile(
-                      leading: Icon(
-                        isDark ? Icons.dark_mode : Icons.light_mode,
-                        color: isDark
-                            ? Colors.purpleAccent
-                            : Colors.orangeAccent,
-                      ),
-                      title: Text(
-                        'Mode Sombre',
-                        style: TextStyle(
-                          color: context.textPrimary,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      subtitle: Text(
-                        isDark ? 'Activé' : 'Désactivé',
-                        style: TextStyle(
-                          color: context.textSecondary,
-                          fontSize: 12,
-                        ),
-                      ),
-                      trailing: Switch.adaptive(
-                        value: isDark,
-                        activeThumbColor: context.primary,
-                        onChanged: (val) {
-                          themeNotifier.value = val
-                              ? ThemeMode.dark
-                              : ThemeMode.light;
-                        },
-                      ),
+                ValueListenableBuilder<String>(
+                  valueListenable: themePreferenceNotifier,
+                  builder: (context, pref, _) {
+                    final options = [
+                      ('light', 'Clair', 'Toujours clair', Icons.light_mode, Colors.orangeAccent),
+                      ('dark', 'Sombre', 'Toujours sombre', Icons.dark_mode, Colors.purpleAccent),
+                      ('auto', 'Auto (jour / nuit)', 'Clair 7h–20h · Sombre 20h–7h', Icons.brightness_auto, Colors.teal),
+                    ];
+                    return Column(
+                      children: options.map((opt) {
+                        final isSelected = pref == opt.$1;
+                        return RadioListTile<String>(
+                          activeColor: context.primary,
+                          secondary: Icon(opt.$4, color: opt.$5),
+                          title: Text(
+                            opt.$2,
+                            style: TextStyle(
+                              color: context.textPrimary,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                            ),
+                          ),
+                          subtitle: Text(
+                            opt.$3,
+                            style: TextStyle(
+                              color: context.textSecondary,
+                              fontSize: 11,
+                            ),
+                          ),
+                          value: opt.$1,
+                          groupValue: pref,
+                          onChanged: (val) {
+                            if (val != null) {
+                              applyThemePreference(val);
+                            }
+                          },
+                          selected: isSelected,
+                        );
+                      }).toList(),
                     );
                   },
                 ),
@@ -622,6 +703,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       onChanged: (val) {
                         if (val != null) {
                           setState(() => _selectedNavigation = val);
+                          NavigationService.setPreferredApp(val);
                         }
                       },
                     ),
@@ -757,70 +839,112 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             const SizedBox(height: 24),
 
-            // CHOIX DU VÉHICULE ACTIF (Nouveau)
-            _buildSectionHeader('Mon Véhicule Actif'),
+            // CHOIX DU VÉHICULE ACTIF (Temps réel depuis Firestore)
+            _buildSectionHeader('Mes Véhicules'),
             _buildSettingsCard(
               children: [
-                ..._vehicles.map((v) {
-                  final isSelected = _selectedVehicle == v['id'];
-                  return Column(
-                    children: [
-                      ListTile(
-                        onTap: () {
-                          setState(() => _selectedVehicle = v['id'] as String);
-                        },
-                        leading: Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: isSelected
-                                ? context.primary.withAlpha(20)
-                                : context.divider.withAlpha(20),
-                            borderRadius: BorderRadius.circular(
-                              AppTheme.radiusSm,
+                if (FirebaseAuth.instance.currentUser != null)
+                  StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                    stream: FirebaseFirestore.instance
+                        .collection('drivers')
+                        .doc(FirebaseAuth.instance.currentUser!.uid)
+                        .collection('vehicles')
+                        .orderBy('createdAt', descending: true)
+                        .snapshots(),
+                    builder: (context, snap) {
+                      final docs = snap.data?.docs ?? [];
+                      if (docs.isEmpty) {
+                        return Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Text(
+                            'Aucun véhicule supplémentaire ajouté. Ajoutez un véhicule avec ses pièces justificatives pour le faire valider.',
+                            style: TextStyle(
+                              color: context.textSecondary,
+                              fontSize: 12,
                             ),
                           ),
-                          child: Icon(
-                            v['icon'] as IconData,
-                            color: isSelected
-                                ? context.primary
-                                : context.textSecondary,
-                          ),
-                        ),
-                        title: Text(
-                          v['model'] as String,
-                          style: TextStyle(
-                            color: context.textPrimary,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14,
-                          ),
-                        ),
-                        subtitle: Text(
-                          '${v['plate']} • Gamme ${v['category']}',
-                          style: TextStyle(
-                            color: context.textSecondary,
-                            fontSize: 11,
-                          ),
-                        ),
-                        trailing: isSelected
-                            ? Icon(
-                                Icons.check_circle,
-                                color: context.primary,
-                                size: 22,
-                              )
-                            : Icon(
-                                Icons.radio_button_unchecked,
-                                color: context.textSecondary.withAlpha(100),
-                                size: 20,
+                        );
+                      }
+                      return Column(
+                        children: docs.map((docSnap) {
+                          final v = docSnap.data();
+                          final id = docSnap.id;
+                          final status = (v['status'] as String?) ?? 'pending';
+                          final isApproved = status == 'approved';
+                          final isSelected = isApproved && _selectedVehicle == id;
+                          final label = '${v['brand'] ?? ''} ${v['model'] ?? ''}'.trim();
+                          final cat = (v['category'] as String?) ?? 'Éco';
+                          final plate = (v['registration'] as String?) ?? '';
+                          final statusLabel = isApproved
+                              ? 'Validé'
+                              : (status == 'rejected' ? 'Refusé' : 'En attente de validation');
+                          final statusColor = isApproved
+                              ? Colors.green
+                              : (status == 'rejected' ? Colors.redAccent : Colors.orange);
+                          return ListTile(
+                            onTap: isApproved
+                                ? () async {
+                                    setState(() => _selectedVehicle = id);
+                                    final uid = FirebaseAuth.instance.currentUser?.uid;
+                                    if (uid != null) {
+                                      await FirebaseFirestore.instance
+                                          .collection('drivers')
+                                          .doc(uid)
+                                          .update({
+                                            'vehicle': label.isEmpty ? 'Berline' : label,
+                                            'updatedAt': FieldValue.serverTimestamp(),
+                                          });
+                                    }
+                                  }
+                                : () {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          status == 'rejected'
+                                              ? 'Ce véhicule a été refusé par l’administration.'
+                                              : 'Ce véhicule doit être validé par l’administration avant utilisation.',
+                                        ),
+                                        backgroundColor: Colors.orange,
+                                      ),
+                                    );
+                                  },
+                            leading: Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: isSelected
+                                    ? context.primary.withAlpha(20)
+                                    : context.divider.withAlpha(20),
+                                borderRadius: BorderRadius.circular(AppTheme.radiusSm),
                               ),
-                      ),
-                      if (v != _vehicles.last)
-                        Divider(
-                          color: context.divider.withAlpha(30),
-                          height: 1,
-                        ),
-                    ],
-                  );
-                }).toList(),
+                              child: Icon(
+                                cat == 'Van' ? Icons.airport_shuttle : Icons.directions_car,
+                                color: isSelected ? context.primary : context.textSecondary,
+                              ),
+                            ),
+                            title: Text(
+                              label.isEmpty ? 'Véhicule' : label,
+                              style: TextStyle(
+                                color: context.textPrimary,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                              ),
+                            ),
+                            subtitle: Text(
+                              '$plate • $cat • $statusLabel',
+                              style: TextStyle(color: statusColor, fontSize: 11, fontWeight: FontWeight.w600),
+                            ),
+                            trailing: isSelected
+                                ? Icon(Icons.check_circle, color: context.primary, size: 22)
+                                : Icon(
+                                    isApproved ? Icons.radio_button_unchecked : Icons.lock_outline,
+                                    color: context.textSecondary.withAlpha(140),
+                                    size: 20,
+                                  ),
+                          );
+                        }).toList(),
+                      );
+                    },
+                  ),
                 Divider(color: context.divider.withAlpha(30), height: 1),
                 ListTile(
                   onTap: _showAddVehicleDialog,
@@ -904,6 +1028,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       MaterialPageRoute(builder: (_) => const ProfileScreen()),
                     );
                   },
+                ),
+                Divider(color: context.divider.withAlpha(30), height: 1),
+                CheckboxListTile(
+                  secondary: Icon(Icons.pin_outlined, color: context.primary),
+                  title: Text(
+                    'Vérification par code PIN',
+                    style: TextStyle(
+                      color: context.textPrimary,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'Demander le code à 4 chiffres du passager avant de démarrer',
+                    style: TextStyle(
+                      color: context.textSecondary,
+                      fontSize: 12,
+                    ),
+                  ),
+                  activeColor: context.primary,
+                  value: _requirePinCode,
+                  onChanged: (val) => _togglePinSetting(val ?? false),
                 ),
                 Divider(color: context.divider.withAlpha(30), height: 1),
                 _buildActionTile(

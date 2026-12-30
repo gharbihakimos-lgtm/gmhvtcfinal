@@ -14,6 +14,7 @@ const Settings = lazy(() => import('./pages/Settings').then((m) => ({ default: m
 const Notifications = lazy(() => import('./pages/Notifications').then((m) => ({ default: m.Notifications })));
 const Support = lazy(() => import('./pages/Support').then((m) => ({ default: m.Support })));
 const LiveMap = lazy(() => import('./pages/LiveMap').then((m) => ({ default: m.LiveMap })));
+const DemandTrends = lazy(() => import('./pages/DemandTrends').then((m) => ({ default: m.DemandTrends })));
 const DriverEarnings = lazy(() => import('./pages/DriverEarnings').then((m) => ({ default: m.DriverEarnings })));
 const PromoCodes = lazy(() => import('./pages/PromoCodes').then((m) => ({ default: m.PromoCodes })));
 const AuditLogs = lazy(() => import('./pages/AuditLogs').then((m) => ({ default: m.AuditLogs })));
@@ -38,6 +39,7 @@ function App() {
               <Route path="/" element={<ProtectedRoute><Layout /></ProtectedRoute>}>
                 <Route index element={<Dashboard />} />
                 <Route path="map" element={<LiveMap />} />
+                <Route path="trends" element={<DemandTrends />} />
                 <Route path="drivers" element={<Drivers />} />
                 <Route path="clients" element={<Clients />} />
                 <Route path="rides" element={<Rides />} />

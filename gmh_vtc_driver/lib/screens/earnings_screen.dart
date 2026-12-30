@@ -16,6 +16,7 @@ class EarningsScreen extends StatefulWidget {
 
 class _EarningsScreenState extends State<EarningsScreen> {
   bool _isLoading = true;
+  double _defaultCommissionRate = 0.20;
   List<Map<String, dynamic>> _rides = [];
   double _todayEarnings = 0;
   double _weekEarnings = 0;
@@ -79,6 +80,18 @@ class _EarningsScreenState extends State<EarningsScreen> {
         7: 0.0,
       };
 
+      final pricingDoc = await FirebaseFirestore.instance
+          .collection('config')
+          .doc('pricing')
+          .get();
+      if (pricingDoc.exists) {
+        final rawRate =
+            ((pricingDoc.data()?['commission'] ?? 20) as num).toDouble() / 100;
+        if (rawRate.isFinite && rawRate >= 0 && rawRate <= 1) {
+          _defaultCommissionRate = rawRate;
+        }
+      }
+
       for (var ride in rides) {
         final date =
             (ride['completedAt'] as Timestamp?)?.toDate() ??
@@ -91,7 +104,9 @@ class _EarningsScreenState extends State<EarningsScreen> {
         final tip = ((ride['tipAmount'] ?? 0.0) as num).toDouble();
         final paymentMethod = ride['paymentMethod'] as String? ?? '';
         final netEarnings =
-            ((ride['driverPayout'] as num?)?.toDouble() ?? price * 0.80) + tip;
+            ((ride['driverPayout'] as num?)?.toDouble() ??
+                price * (1 - _defaultCommissionRate)) +
+            tip;
 
         if (rideDate.isAtSameMomentAs(today) && _weekOffset == 0) {
           todaySum += netEarnings;
@@ -136,7 +151,8 @@ class _EarningsScreenState extends State<EarningsScreen> {
     ).format(date);
     final price = ((ride['finalPrice'] ?? ride['price'] ?? 0.0) as num)
         .toDouble();
-    final netPrice = (ride['driverPayout'] as num?)?.toDouble() ?? price * 0.80;
+    final netPrice = (ride['driverPayout'] as num?)?.toDouble() ??
+        price * (1 - _defaultCommissionRate);
     final commission =
         (ride['commissionAmount'] as num?)?.toDouble() ?? price - netPrice;
 
@@ -781,7 +797,9 @@ class _EarningsScreenState extends State<EarningsScreen> {
         .toDouble();
     final tip = ((ride['tipAmount'] ?? 0.0) as num).toDouble();
     final netPrice =
-        ((ride['driverPayout'] as num?)?.toDouble() ?? price * 0.80) + tip;
+        ((ride['driverPayout'] as num?)?.toDouble() ??
+            price * (1 - _defaultCommissionRate)) +
+        tip;
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),

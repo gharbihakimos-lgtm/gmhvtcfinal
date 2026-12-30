@@ -31,6 +31,9 @@ class ActiveRideBottomSheet extends StatefulWidget {
   final String? otpCode;
   final bool isGroupCard;
   final bool hasUnreadMessages;
+  final bool driverIsFinishingRide;
+  final String? destinationAddress;
+  final VoidCallback? onEditDestination;
 
   const ActiveRideBottomSheet({
     super.key,
@@ -47,6 +50,9 @@ class ActiveRideBottomSheet extends StatefulWidget {
     this.otpCode,
     this.isGroupCard = false,
     this.hasUnreadMessages = false,
+    this.driverIsFinishingRide = false,
+    this.destinationAddress,
+    this.onEditDestination,
   });
 
   @override
@@ -72,7 +78,10 @@ class _ActiveRideBottomSheetState extends State<ActiveRideBottomSheet> {
 
     final dName = widget.driverName ?? 'Jean-Marc';
 
-    if (state == RideState.driverArriving) {
+    if (state == RideState.driverArriving && widget.driverIsFinishingRide) {
+      statusText = '$dName termine sa course en cours';
+      timeText = 'À suivre';
+    } else if (state == RideState.driverArriving) {
       statusText = '$dName est en route';
       final remainingSeconds = ((1 - progress) * 15).ceil();
       timeText = '$remainingSeconds min';
@@ -199,6 +208,68 @@ class _ActiveRideBottomSheetState extends State<ActiveRideBottomSheet> {
                 ),
               ),
             ),
+
+            if (widget.destinationAddress != null &&
+                widget.destinationAddress!.trim().isNotEmpty &&
+                state != RideState.completed) ...[
+              const SizedBox(height: 14),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: context.bg.withAlpha(120),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: context.divider),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.flag_rounded, color: context.primary, size: 18),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Destination',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: context.textSecondary,
+                              ),
+                            ),
+                            Text(
+                              widget.destinationAddress!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: context.textPrimary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (widget.onEditDestination != null)
+                        IconButton(
+                          tooltip: 'Modifier la destination',
+                          onPressed: widget.onEditDestination,
+                          icon: Icon(
+                            Icons.edit_rounded,
+                            color: context.primary,
+                            size: 20,
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
 
             const SizedBox(height: 24),
             Divider(height: 1, color: context.divider),

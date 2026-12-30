@@ -5,6 +5,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'driver_home_screen.dart';
 import 'pending_approval_screen.dart';
+import 'stripe_payout_setup_screen.dart';
 import '../theme/app_theme.dart';
 import 'driver_registration_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -150,8 +151,10 @@ class _LoginScreenState extends State<LoginScreen>
 
             if (!hasCompletedOnboarding) {
               destination = const DriverRegistrationScreen();
-            } else if (status == 'pending_approval') {
-              destination = const PendingApprovalScreen();
+            } else if (status == 'pending_approval' || status == 'pending') {
+              destination = data['stripeBankSetupComplete'] == true
+                  ? const PendingApprovalScreen()
+                  : const StripePayoutSetupScreen(nextScreen: PendingApprovalScreen());
             }
           } else {
             destination = const DriverRegistrationScreen();
@@ -463,6 +466,8 @@ class _LoginScreenState extends State<LoginScreen>
                   Wrap(
                     alignment: WrapAlignment.spaceBetween,
                     crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 12,
+                    runSpacing: 4,
                     children: [
                       Row(
                         mainAxisSize: MainAxisSize.min,

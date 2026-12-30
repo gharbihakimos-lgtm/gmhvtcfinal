@@ -6,6 +6,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../theme/app_theme.dart';
 import '../models/place.dart';
 import '../services/geocoding_service.dart';
+import '../utils/address_utils.dart';
 import '../services/database_service.dart';
 
 class SearchScreen extends StatefulWidget {
@@ -161,21 +162,30 @@ class _SearchScreenState extends State<SearchScreen> {
                               itemCount: searchResults.length,
                               itemBuilder: (context, index) {
                                 final place = searchResults[index];
+                                final placeParts = place.displayName.split(',');
+                                final placeTitle = placeParts.isNotEmpty
+                                    ? placeParts[0].trim()
+                                    : place.displayName;
+                                final placeSubtitle = placeParts.length > 1
+                                    ? placeParts.sublist(1).join(',').trim()
+                                    : '';
                                 return ListTile(
                                   contentPadding: EdgeInsets.zero,
                                   leading: Icon(Icons.place_rounded,
                                       color: context.primary),
-                                  title: Text(place.shortName,
+                                  title: Text(placeTitle,
                                       style: TextStyle(
                                           color: context.textPrimary,
                                           fontSize: 13,
                                           fontWeight: FontWeight.bold)),
-                                  subtitle: Text(place.displayName,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                          color: context.textSecondary,
-                                          fontSize: 11)),
+                                  subtitle: placeSubtitle.isNotEmpty
+                                      ? Text(placeSubtitle,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                              color: context.textSecondary,
+                                              fontSize: 11))
+                                      : null,
                                   onTap: () async {
                                     if (_user != null) {
                                       final placeData = {
@@ -289,9 +299,10 @@ class _SearchScreenState extends State<SearchScreen> {
       child: ListTile(
         onTap: () {
           if (hasFav) {
+            final formatted = AddressUtils.formatAddress(address.isNotEmpty ? address : dispName);
             final place = Place(
-              displayName: dispName,
-              address: address,
+              displayName: formatted,
+              address: formatted,
               lat: double.parse(fav['lat'].toString()),
               lng: double.parse(fav['lng'].toString()),
             );

@@ -155,7 +155,7 @@ async function createRideQuote({ db, uid, input = {}, now = new Date() }) {
   }
 
   const vehicleId = String(input.vehicleId || '');
-  if (vehicleId !== 'group' && !['eco', 'confort', 'premium', 'van'].includes(vehicleId)) {
+  if (vehicleId !== 'group' && !['eco', 'elec', 'confort', 'premium', 'van'].includes(vehicleId)) {
     throw fail('invalid_argument', 'Véhicule inconnu.');
   }
 

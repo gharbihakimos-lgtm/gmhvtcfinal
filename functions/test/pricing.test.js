@@ -23,13 +23,21 @@ test('barèmes par défaut disponibles', () => {
   assert.equal(VEHICLES.eco.name, 'Éco');
 });
 
-test('Éco course courte : minimum appliqué', () => {
+test('Éco course courte : minimum légal ARPE appliqué (≥ 9 € net chauffeur)', () => {
   const q = calculateQuote({
     vehicles, vehicleId: 'eco', distanceKm: 2, durationMinutes: 5, passengers: 1, now: at(10),
   });
-  // 2 + 3 + 1.25 = 6.25 < 7
-  assert.equal(q.basePriceCents, 700);
-  assert.equal(q.priceCents, 700);
+  // 2 + 3 + 1.25 = 6.25 -> plancher Éco / ARPE 10.60 € (>= 9 / 0.85 = 10.59 €)
+  assert.equal(q.basePriceCents, 1060);
+  assert.equal(q.priceCents, 1060);
+});
+
+test('ARPE : plancher 30 €/h respecté sur trajet lent', () => {
+  const q = calculateQuote({
+    vehicles, vehicleId: 'eco', distanceKm: 5, durationMinutes: 40, passengers: 1, now: at(10),
+  });
+  // Brut classique : 2 + 7.5 + 10 = 19.50 €, mais ARPE 30 €/h sur 40 min = 20 € net => ceil(20/0.85) = 23.53 €
+  assert.equal(q.basePriceCents, 2353);
 });
 
 test('Éco course standard : base + km + min', () => {
@@ -114,8 +122,8 @@ test('promo fixe plus grande que le prix : prix zéro, pas négatif', () => {
     vehicles, vehicleId: 'eco', distanceKm: 2, durationMinutes: 5, passengers: 1,
     promo: { discountPercent: 0, discountFixed: 999 }, now: at(10),
   });
-  assert.equal(q.basePriceCents, 700);
-  assert.equal(q.promoDiscountCents, 700);
+  assert.equal(q.basePriceCents, 1060);
+  assert.equal(q.promoDiscountCents, 1060);
   assert.equal(q.priceCents, 0);
 });
 

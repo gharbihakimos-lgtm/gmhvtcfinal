@@ -6,7 +6,7 @@ import '../services/database_service.dart';
 import 'login_screen.dart';
 import 'package:intl/intl.dart';
 import '../utils/address_utils.dart';
-import 'support_screen.dart';
+import 'help_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -402,11 +402,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             onPressed: () {
                               Navigator.push(
                                 context,
-                                MaterialPageRoute(builder: (_) => const SupportScreen()),
+                                MaterialPageRoute(builder: (_) => const HelpScreen()),
                               );
                             },
-                            icon: Icon(Icons.support_agent, color: context.textPrimary),
-                            label: Text('Support & Réclamations', style: TextStyle(color: context.textPrimary, fontWeight: FontWeight.bold)),
+                            icon: Icon(Icons.help_outline_rounded, color: context.textPrimary),
+                            label: Text('Aide et assistance', style: TextStyle(color: context.textPrimary, fontWeight: FontWeight.bold)),
                             style: OutlinedButton.styleFrom(
                               side: BorderSide(color: context.divider),
                               padding: const EdgeInsets.symmetric(vertical: 14),

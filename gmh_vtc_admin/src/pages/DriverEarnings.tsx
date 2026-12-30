@@ -1,11 +1,14 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { collection, getDocs } from 'firebase/firestore';
 import { TrendingUp, Search, ArrowUpDown, ChevronDown, ChevronUp, Download } from 'lucide-react';
+import { db } from '../firebase';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { PeriodSelector } from '../components/PeriodSelector';
 import type { Period } from '../components/PeriodSelector';
 import { useRealtimeRides } from '../hooks/useRealtimeRides';
 import { downloadCsv } from '../utils/exportCsv';
 import { toDateSafe } from '../utils/firestoreDate';
+import { formatAddress } from '../utils/formatAddress';
 
 type SortField = 'revenue' | 'rides' | 'name' | 'commission' | 'payout';
 type SortDir = 'asc' | 'desc';
@@ -27,12 +30,27 @@ export const DriverEarnings: React.FC = () => {
   const [sortField, setSortField] = useState<SortField>('revenue');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
   const [expandedDriver, setExpandedDriver] = useState<string | null>(null);
+  const [driverNamesMap, setDriverNamesMap] = useState<Record<string, string>>({});
   const { stats, loading } = useRealtimeRides(period);
+
+  useEffect(() => {
+    void getDocs(collection(db, 'drivers'))
+      .then((snap) => {
+        const map: Record<string, string> = {};
+        snap.docs.forEach((docSnap) => {
+          const d = docSnap.data();
+          const name = `${d.firstName || ''} ${d.lastName || ''}`.trim() || d.email || docSnap.id.slice(0, 8);
+          map[docSnap.id] = name;
+        });
+        setDriverNamesMap(map);
+      })
+      .catch(() => {});
+  }, []);
 
   const drivers = Object.entries(stats.revenueByDriver)
     .map(([id, data]) => ({
       id,
-      name: data.name,
+      name: (data.name && data.name !== 'Inconnu' ? data.name : driverNamesMap[id]) || 'Inconnu',
       revenue: data.revenue,
       rides: data.rides,
       commission: data.commission,
@@ -272,7 +290,7 @@ export const DriverEarnings: React.FC = () => {
                         {formatEuro(driver.payout)}
                         {driver.questBonuses > 0 && (
                           <div style={{ fontSize: '0.68rem', color: '#34d399' }}>
-                            +{formatEuro(driver.questBonuses)} quête
+                            +{formatEuro(driver.questBonuses)} quête (manuel)
                           </div>
                         )}
                       </td>
@@ -312,10 +330,10 @@ export const DriverEarnings: React.FC = () => {
                                         {date ? date.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'}
                                       </td>
                                       <td style={{ fontSize: '0.75rem', padding: '6px 8px', maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                        {ride.pickupAddress || '—'}
+                                        {formatAddress(ride.pickupAddress)}
                                       </td>
                                       <td style={{ fontSize: '0.75rem', padding: '6px 8px', maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                        {ride.destinationAddress || '—'}
+                                        {formatAddress(ride.destinationAddress)}
                                       </td>
                                       <td style={{ fontSize: '0.75rem', padding: '6px 8px' }}>
                                         <span className="badge badge-success" style={{ fontSize: '0.6875rem' }}>{ride.vehicleType || '—'}</span>

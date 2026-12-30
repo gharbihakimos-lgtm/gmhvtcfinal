@@ -15,6 +15,9 @@ class PushNotificationService {
   factory PushNotificationService() => _instance;
   PushNotificationService._internal();
 
+  static const String _webVapidKey =
+      'BAOw_Rs5eN3jKh__Rjbi4KbCBE_vWZeKjSZJaoLtrYlPNJmOFntUVAnVboB4uomc2QKbWkA42REoWSgpfnoZO5Y';
+
   final FirebaseMessaging _fcm = FirebaseMessaging.instance;
   bool _initialized = false;
   StreamSubscription<String>? _tokenRefreshSub;
@@ -26,7 +29,6 @@ class PushNotificationService {
   }
 
   Future<void> initialize() async {
-    if (kIsWeb) return;
     if (_initialized) {
       await saveFCMToken();
       return;
@@ -40,13 +42,15 @@ class PushNotificationService {
         sound: true,
       );
 
-      await _fcm.setForegroundNotificationPresentationOptions(
-        alert: true,
-        badge: true,
-        sound: true,
-      );
+      if (!kIsWeb) {
+        await _fcm.setForegroundNotificationPresentationOptions(
+          alert: true,
+          badge: true,
+          sound: true,
+        );
 
-      FirebaseMessaging.onBackgroundMessage(_clientBackgroundMessageHandler);
+        FirebaseMessaging.onBackgroundMessage(_clientBackgroundMessageHandler);
+      }
 
       _tokenRefreshSub?.cancel();
       _tokenRefreshSub = _fcm.onTokenRefresh.listen((newToken) {
@@ -67,7 +71,9 @@ class PushNotificationService {
 
   Future<void> saveFCMToken() async {
     try {
-      final token = await _fcm.getToken();
+      final token = await _fcm.getToken(
+        vapidKey: kIsWeb ? _webVapidKey : null,
+      );
       if (token != null && token.isNotEmpty) {
         await _updateTokenInFirestore(token);
       }

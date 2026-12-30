@@ -16,6 +16,7 @@ import '../widgets/radar_bottom_sheet.dart';
 import '../theme/app_theme.dart';
 import '../main.dart';
 import 'active_ride_screen.dart';
+import 'login_screen.dart';
 import 'profile_screen.dart';
 import 'history_screen.dart';
 import 'earnings_screen.dart';
@@ -31,6 +32,13 @@ import 'package:simple_pip_mode/simple_pip.dart';
 import 'package:simple_pip_mode/pip_widget.dart';
 import 'legal_screen.dart';
 import 'driver_help_screen.dart';
+import 'ride_preferences_screen.dart';
+import 'safety_tools_sheet.dart';
+import 'bon_de_commande_screen.dart';
+import 'demand_trends_screen.dart';
+import 'driver_referral_screen.dart';
+import 'inbox_screen.dart';
+import 'selfie_verification_screen.dart';
 import '../services/routing_service.dart';
 import '../services/ride_alert_service.dart';
 // Removed HUD screen import
@@ -49,7 +57,6 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
   final MapController _pipMapController = MapController();
   bool _mapReady = false;
   bool _pipMapReady = false;
-  bool _isMapDark = false;
   bool _hasLocationFix = false;
   LatLng _currentLocation = const LatLng(
     48.1180,
@@ -186,6 +193,44 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
   LatLng? _currentPickup;
   LatLng? _currentDestination;
 
+  Map<String, dynamic>? _rideMapValue(dynamic value) {
+    if (value is Map<String, dynamic>) return value;
+    if (value is Map) return Map<String, dynamic>.from(value);
+    return null;
+  }
+
+  LatLng? _ridePoint(Map<String, dynamic> ride, {required bool pickup}) {
+    final nested = _rideMapValue(
+      pickup ? ride['pickup'] : (ride['destination'] ?? ride['dropoff']),
+    );
+    final location = _rideMapValue(nested?['location']);
+    final lat = (location?['latitude'] as num?)?.toDouble() ??
+        (nested?['lat'] as num?)?.toDouble() ??
+        (nested?['latitude'] as num?)?.toDouble() ??
+        (pickup
+            ? (ride['pickupLat'] as num?)?.toDouble()
+            : (ride['destinationLat'] as num?)?.toDouble());
+    final lng = (location?['longitude'] as num?)?.toDouble() ??
+        (nested?['lng'] as num?)?.toDouble() ??
+        (nested?['longitude'] as num?)?.toDouble() ??
+        (pickup
+            ? (ride['pickupLng'] as num?)?.toDouble()
+            : (ride['destinationLng'] as num?)?.toDouble());
+    if (lat == null || lng == null || !lat.isFinite || !lng.isFinite) {
+      return null;
+    }
+    return LatLng(lat, lng);
+  }
+
+  String _rideAddress(Map<String, dynamic> ride, {required bool pickup}) {
+    final addressData = _rideMapValue(
+      pickup ? ride['pickup'] : (ride['destination'] ?? ride['dropoff']),
+    );
+    final value = addressData?['address'] ??
+        (pickup ? ride['pickupAddress'] : ride['destinationAddress']);
+    return value is String && value.trim().isNotEmpty ? value.trim() : 'Adresse';
+  }
+
   Future<void> _fetchRouteForRide(Map<String, dynamic> ride) async {
     // Parse pickup coordinates - handle both {lat,lng} and {location:{latitude,longitude}} formats
     double? pLat, pLng, dLat, dLng;
@@ -288,20 +333,217 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
     );
   }
 
+  Future<void> _presentNextRideOffer(Map<String, dynamic> ride) async {
+    final rideId = ride['id'] as String?;
+    final activeRide = _activeRideData;
+    if (rideId == null || activeRide == null || _queuedOfferModalOpen) return;
+    final destination = _ridePoint(activeRide, pickup: false);
+    final pickup = _ridePoint(ride, pickup: true);
+    if (destination == null || pickup == null) return;
+
+    setState(() => _queuedOfferModalOpen = true);
+    final offerContext = context;
+    final route = await RoutingService.getRoute(destination, pickup);
+    if (!mounted || !offerContext.mounted) return;
+
+    final straightLineKm = const Distance().as(
+      LengthUnit.Kilometer,
+      destination,
+      pickup,
+    );
+    final offer = <String, dynamic>{
+      ...ride,
+      'approachFromAddress': _rideAddress(activeRide, pickup: false),
+      'approachDistanceKm': route?.distanceKm ?? straightLineKm,
+      'approachDurationText': route == null
+          ? 'Estimation indisponible'
+          : '${route.durationMinutes.round()} min',
+      'approachIsApproximate': route == null,
+    };
+
+    await showModalBottomSheet<void>(
+      context: offerContext,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (modalContext) => IncomingRideSheet(
+        key: ValueKey('next_ride_offer_$rideId'),
+        rideData: offer,
+        onAccept: () => unawaited(_acceptNextRide(offer, modalContext)),
+        onDecline: () => unawaited(_declineNextRide(rideId, modalContext)),
+      ),
+    );
+
+    if (mounted) setState(() => _queuedOfferModalOpen = false);
+  }
+
+  Future<void> _acceptNextRide(
+    Map<String, dynamic> ride,
+    BuildContext modalContext,
+  ) async {
+    if (_acceptingRide) return;
+    final rideId = ride['id'] as String?;
+    if (rideId == null) return;
+    final modalNavigator = Navigator.of(modalContext);
+    final scaffoldMessenger = ScaffoldMessenger.of(context);
+    setState(() => _acceptingRide = true);
+    RideAlertService.instance.cancelRideNotification();
+    try {
+      final result = await DatabaseService().acceptRide(rideId);
+      if (result['queued'] != true) {
+        if (modalContext.mounted) modalNavigator.pop();
+        if (mounted) {
+          setState(() => _acceptingRide = false);
+          await _openAcceptedRide({...ride, 'status': 'accepted'});
+        }
+        return;
+      }
+      RideAlertService.instance.cancelRideNotification();
+      if (!mounted) return;
+      setState(() => _rejectedFromRadarRides.add(rideId));
+      _setQueuedRide(ride);
+      if (modalContext.mounted) modalNavigator.pop();
+      scaffoldMessenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Course acceptée. Le guidage démarrera après la course en cours.',
+          ),
+          duration: Duration(seconds: 4),
+        ),
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Impossible d’accepter cette course : $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _acceptingRide = false);
+    }
+  }
+
+  Future<void> _declineNextRide(
+    String rideId,
+    BuildContext modalContext,
+  ) async {
+    if (_acceptingRide) return;
+    _rejectedFromRadarRides.add(rideId);
+    Navigator.of(modalContext).pop();
+    await _recordDeclinedRide(rideId);
+  }
+
+  Future<void> _recordDeclinedRide(String rideId) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+    try {
+      await FirebaseFirestore.instance.collection('rides').doc(rideId).update({
+        'declinedDrivers': FieldValue.arrayUnion([user.uid]),
+      });
+    } catch (error) {
+      debugPrint('Ride decline update failed: $error');
+    }
+  }
+
+  void _setQueuedRide(Map<String, dynamic>? ride) {
+    final rideId = ride?['id']?.toString();
+    final currentId = _queuedRideData?['id']?.toString();
+    if (rideId == currentId) {
+      _queuedRideData = ride;
+      _queuedRideNotifier.value = ride;
+      return;
+    }
+
+    _queuedRideSub?.cancel();
+    _queuedRideSub = null;
+    _queuedRideData = ride;
+    _queuedRideNotifier.value = ride;
+    if (rideId == null) return;
+
+    final driverId = FirebaseAuth.instance.currentUser?.uid;
+    _queuedRideSub = FirebaseFirestore.instance
+        .collection('rides')
+        .doc(rideId)
+        .snapshots()
+        .listen((snapshot) {
+          if (!mounted || _queuedRideData?['id'] != rideId) return;
+          final data = snapshot.data();
+          if (!snapshot.exists ||
+              data == null ||
+              data['status'] != 'accepted' ||
+              data['driverId'] != driverId) {
+            setState(() => _queuedRideData = null);
+            _setQueuedRide(null);
+            if (_activeRideData?['status'] == 'in_progress') {
+              _maybePresentNextRideOffer(_latestPendingRides);
+            }
+            return;
+          }
+
+          final updatedRide = {...data, 'id': rideId};
+          _queuedRideData = updatedRide;
+          _queuedRideNotifier.value = updatedRide;
+        }, onError: (Object error) {
+          debugPrint('Queued ride listener failed: $error');
+        });
+  }
+
+  void _maybePresentNextRideOffer(List<Map<String, dynamic>> rides) {
+    final activeRide = _activeRideData;
+    if (activeRide?['status'] != 'in_progress' ||
+        _queuedRideData != null ||
+        _queuedOfferModalOpen) {
+      return;
+    }
+    final destination = _ridePoint(activeRide!, pickup: false);
+    if (destination == null) return;
+
+    final userId = FirebaseAuth.instance.currentUser?.uid;
+    final candidates = rides.where((ride) {
+      final rideId = ride['id'] as String?;
+      final declined = List<String>.from(
+        ride['declinedDrivers'] ?? const <String>[],
+      );
+      return rideId != null &&
+          !_rejectedFromRadarRides.contains(rideId) &&
+          (userId == null || !declined.contains(userId)) &&
+          _ridePoint(ride, pickup: true) != null;
+    }).toList();
+    candidates.sort((a, b) {
+      final distance = const Distance();
+      final aPickup = _ridePoint(a, pickup: true)!;
+      final bPickup = _ridePoint(b, pickup: true)!;
+      return distance
+          .as(LengthUnit.Meter, destination, aPickup)
+          .compareTo(distance.as(LengthUnit.Meter, destination, bPickup));
+    });
+    if (candidates.isNotEmpty) {
+      unawaited(_presentNextRideOffer(candidates.first));
+    }
+  }
+
   late AnimationController _radarController;
   late AnimationController _sheetController;
   late Animation<double> _sheetAnimation;
 
   Map<String, dynamic>? _currentRideData;
+  Map<String, dynamic>? _activeRideData;
+  bool _isOpeningRide = false;
+  Map<String, dynamic>? _queuedRideData;
+  bool _queuedOfferModalOpen = false;
+  bool _acceptingRide = false;
+  List<Map<String, dynamic>> _latestPendingRides = const [];
   StreamSubscription? _pendingRidesSub;
   StreamSubscription<DocumentSnapshot>? _driverSub;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _queuedRideSub;
   String _driverStatus = 'pending_approval';
 
-  Set<String> _seenRides = {};
-  Set<String> _rejectedFromRadarRides = {};
+  final Set<String> _seenRides = {};
+  final Set<String> _rejectedFromRadarRides = {};
+  final Map<String, int> _seenDispatchVersions = {};
   List<Map<String, dynamic>> _radarRides = [];
   final ValueNotifier<List<Map<String, dynamic>>> _radarRidesNotifier =
       ValueNotifier([]);
+  final ValueNotifier<Map<String, dynamic>?> _queuedRideNotifier =
+      ValueNotifier(null);
 
   @override
   void initState() {
@@ -337,6 +579,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
     _fetchDailyQuestProgress();
     RideAlertService.instance.loadPreferences();
     _listenToReservations();
+    unawaited(_restoreActiveRideIfAny());
     if (!kIsWeb) {
       try {
         SimplePip().setAutoPipMode(aspectRatio: const (9, 16));
@@ -368,6 +611,8 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
     _locationSub = null;
     _driverSub?.cancel();
     _driverSub = null;
+    _queuedRideSub?.cancel();
+    _queuedRideSub = null;
     ReservationNotificationService().stopListening();
     TipNotificationService().stopListening();
     _radarController.dispose();
@@ -376,6 +621,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
     _mapMoveController?.dispose();
     _mapMoveController = null;
     _radarRidesNotifier.dispose();
+    _queuedRideNotifier.dispose();
     super.dispose();
   }
 
@@ -517,36 +763,68 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
         debugPrint('Failed to get driver vehicle: $e');
       }
 
+      // Random selfie identity check (1 to 3 times per week) before going online.
+      final selfieDue = await SelfieVerificationScreen.isCheckDue(user.uid);
+      if (selfieDue && mounted) {
+        final verified = await Navigator.push<bool>(
+          context,
+          MaterialPageRoute(
+            builder: (_) => const SelfieVerificationScreen(),
+          ),
+        );
+        if (verified != true) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Vérification selfie requise pour passer en ligne.',
+                ),
+                backgroundColor: Colors.orange,
+              ),
+            );
+          }
+          return;
+        }
+      }
+
       // Going online
-      final hasPerms = await LocationService().checkAndRequestPermissions();
-            if (!hasPerms) {
-              if (kIsWeb) {
-                // Sur web, la permission navigateur peut être refusée/manquée :
-                // le chauffeur doit tout de même pouvoir recevoir des propositions.
-                // La position GPS restera "en attente" tant que ce n'est pas autorisé.
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                          'GPS indisponible : vous recevrez les propositions sans position GPS. Autorisez la localisation si possible.'),
-                    ),
-                  );
-                }
-              } else {
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text("Permissions GPS requises pour passer en ligne."),
-                    ),
-                  );
-                }
-                return;
-              }
-            }
+      final permStatus =
+          await LocationService().checkAndRequestPermissionsDetailed();
+      if (!permStatus.granted) {
+        if (kIsWeb) {
+          setState(() {
+            _gpsStatus =
+                permStatus.message ??
+                'Localisation refusée. Touchez ici pour réessayer.';
+          });
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  '${permStatus.message ?? "GPS indisponible."} Vous recevrez les propositions sans position GPS.',
+                ),
+              ),
+            );
+          }
+        } else {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  permStatus.message ??
+                      "Permissions GPS requises pour passer en ligne.",
+                ),
+              ),
+            );
+          }
+          return;
+        }
+      } else {
+        setState(() => _gpsStatus = 'Recherche du signal GPS...');
+      }
 
       try {
         _onlinePosition = null;
-        await LocationService().startTracking();
         void publishPosition(Position pos) {
           if (!mounted) return;
 
@@ -581,18 +859,25 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
               })
               .catchError((Object error) {
                 debugPrint('Position update failed: $error');
-                if (mounted)
+                if (mounted) {
                   setState(() => _gpsStatus = 'Envoi GPS impossible : $error');
+                }
               });
         }
 
+        // Subscribe BEFORE startTracking() so early fixes/errors are never lost.
+        await _locationSub?.cancel();
         _locationSub = LocationService().locationStream.listen(
           publishPosition,
           onError: (Object error) {
-            if (mounted)
-              setState(() => _gpsStatus = 'GPS indisponible : $error');
+            if (mounted) {
+              setState(() => _gpsStatus = 'GPS : $error (touchez pour réessayer)');
+            }
           },
         );
+        if (permStatus.granted) {
+          await LocationService().startTracking();
+        }
         final initialPosition = LocationService().currentPosition;
         if (initialPosition != null) publishPosition(initialPosition);
         _locationHeartbeat?.cancel();
@@ -627,11 +912,25 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
       _isOnline = !_isOnline;
       if (_isOnline) {
         _radarController.repeat();
+        unawaited(_restoreActiveRideIfAny());
 
         _pendingRidesSub = DatabaseService()
             .getPendingRides(user.uid, _driverVehicleCategories)
             .listen((rides) {
               if (!mounted) return;
+              _latestPendingRides = rides;
+              if (_activeRideData != null) {
+                if (_activeRideData?['status'] == 'in_progress') {
+                  _maybePresentNextRideOffer(rides);
+                }
+                if (_radarRides.isNotEmpty) {
+                  setState(() {
+                    _radarRides = [];
+                    _radarRidesNotifier.value = const [];
+                  });
+                }
+                return;
+              }
               if (rides.isNotEmpty) {
                 Map<String, dynamic>? newRide;
                 List<Map<String, dynamic>> radarList = [];
@@ -662,7 +961,16 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
                     )) {
                       continue;
                     }
-                    if (!_seenRides.contains(rideId)) {
+                    final dispatchTs = ride['adminDispatchAt'] as Timestamp?;
+                    final dispatchMs = dispatchTs?.millisecondsSinceEpoch ?? 0;
+                    final lastSeenDispatch = _seenDispatchVersions[rideId] ?? 0;
+                    final isFreshAdminDispatch =
+                        dispatchMs > 0 && dispatchMs > lastSeenDispatch;
+                    if (!_seenRides.contains(rideId) || isFreshAdminDispatch) {
+                      if (isFreshAdminDispatch) {
+                        _seenDispatchVersions[rideId] = dispatchMs;
+                        _rejectedFromRadarRides.remove(rideId);
+                      }
                       newRide ??= ride;
                     }
                   } else if (targetDriverId == null) {
@@ -700,11 +1008,23 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
                   _radarRides = [];
                   _radarRidesNotifier.value = [];
                 });
-                if (_showIncomingRide) {
+                if (_showIncomingRide && !_acceptingRide && _activeRideData == null) {
                   _sheetController.reverse().then((_) {
-                    if (mounted) setState(() => _showIncomingRide = false);
+                    if (mounted && !_acceptingRide) {
+                      setState(() => _showIncomingRide = false);
+                    }
                   });
                 }
+              }
+            }, onError: (Object error) {
+              debugPrint('Pending rides stream error: $error');
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text('Impossible de lire les courses : $error'),
+                    backgroundColor: Colors.redAccent,
+                  ),
+                );
               }
             });
       } else {
@@ -730,37 +1050,13 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
   }
 
   void _onRideDeclined() async {
+    if (_acceptingRide) return;
     RideAlertService.instance.cancelRideNotification();
     if (_currentRideData != null) {
-      final rideId = _currentRideData!['id'];
-      _seenRides.add(rideId);
-
-      // Mettre à jour Firestore pour proposer au chauffeur suivant ou envoyer au radar
-      final user = FirebaseAuth.instance.currentUser;
-      if (user != null) {
-        final driverId = user.uid;
-        try {
-          final docRef = FirebaseFirestore.instance
-              .collection('rides')
-              .doc(rideId);
-          final docSnap = await docRef.get();
-          if (docSnap.exists) {
-            final data = docSnap.data() as Map<String, dynamic>;
-            final declinedDrivers = List<String>.from(
-              data['declinedDrivers'] ?? [],
-            );
-
-            if (!declinedDrivers.contains(driverId)) {
-              declinedDrivers.add(driverId);
-            }
-
-            // L'application client gère maintenant le passage au chauffeur suivant (timeout de 15s)
-            // On se contente d'ajouter ce chauffeur aux refusés
-            await docRef.update({'declinedDrivers': declinedDrivers});
-          }
-        } catch (e) {
-          debugPrint("==== ERREUR MISE A JOUR DECLINE: $e ====");
-        }
+      final rideId = _currentRideData!['id'] as String?;
+      if (rideId != null) {
+        _seenRides.add(rideId);
+        await _recordDeclinedRide(rideId);
       }
     }
     _sheetController.reverse().then((_) {
@@ -777,8 +1073,12 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
     });
   }
 
-  void _onRideAccepted() async {
-    if (_currentPickup == null || _currentDestination == null) {
+  Future<void> _onRideAccepted({Map<String, dynamic>? rideOverride}) async {
+    final ride = rideOverride ?? _currentRideData;
+    final rideId = ride?['id'] as String?;
+    if (ride == null || rideId == null || _acceptingRide) return;
+    if (_ridePoint(ride, pickup: true) == null ||
+        _ridePoint(ride, pickup: false) == null) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -788,69 +1088,187 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
       }
       return;
     }
+
+    setState(() => _acceptingRide = true);
     RideAlertService.instance.cancelRideNotification();
-    final user = FirebaseAuth.instance.currentUser;
-    if (user != null && _currentRideData != null) {
-      final driverRating = await DatabaseService().getUserAverageRating(
-        user.uid,
-      );
-      final driverName = user.email?.split('@')[0] ?? 'Chauffeur';
-
-      final settingsDoc = await FirebaseFirestore.instance
-          .collection('users_driver')
-          .doc(user.uid)
-          .get();
-      final requirePinCode = settingsDoc.data()?['requirePinCode'] ?? false;
-
-      await DatabaseService().updateRideStatus(
-        _currentRideData!['id'],
-        'accepted',
-        driverId: user.uid,
-        driverName: driverName,
-        driverRatingDisplay: driverRating,
-        requirePinCode: requirePinCode,
-      );
+    Map<String, dynamic> result;
+    try {
+      result = await DatabaseService().acceptRide(rideId);
+    } catch (error) {
+      if (mounted) {
+        setState(() => _acceptingRide = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Impossible d’accepter la course : $error')),
+        );
+      }
+      return;
     }
 
-    _sheetController.reverse().then((_) {
+    if (!mounted) return;
+    if (result['queued'] == true) {
+      _sheetController.reset();
+      setState(() {
+        _showIncomingRide = false;
+        _currentRideData = null;
+        _acceptingRide = false;
+      });
+      _setQueuedRide(ride);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Course acceptée. Le guidage démarrera après la course en cours.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    // Immediately close the incoming overlay without awaiting an animation
+    // that could be canceled by a concurrent Firestore snapshot update.
+    _sheetController.reset();
+    setState(() {
+      _showIncomingRide = false;
+      _currentRideData = null;
+      _acceptingRide = false;
+    });
+    await _openAcceptedRide({...ride, 'status': 'accepted'});
+  }
+
+  Future<void> _restoreActiveRideIfAny() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null || _activeRideData != null) return;
+    try {
+      final dispatchSnap = await FirebaseFirestore.instance
+          .collection('driver_dispatch')
+          .doc(user.uid)
+          .get();
+      final activeRideId = dispatchSnap.data()?['activeRideId'] as String?;
+      if (activeRideId == null || activeRideId.isEmpty || !mounted) return;
+      final ride = await DatabaseService().getRideById(activeRideId);
+      if (!mounted || ride == null) return;
+      final status = ride['status'] as String?;
+      if (status != 'accepted' && status != 'arrived' && status != 'in_progress') {
+        return;
+      }
+      if (_activeRideData != null) return;
+      await _openAcceptedRide(ride);
+    } catch (e) {
+      debugPrint('Could not restore active ride: $e');
+    }
+  }
+
+  Future<void> _openAcceptedRide(Map<String, dynamic> ride) async {
+    if (_isOpeningRide) return;
+    final rideId = ride['id'] as String?;
+    final pickup = _ridePoint(ride, pickup: true);
+    final destination = _ridePoint(ride, pickup: false);
+    if (!mounted || rideId == null || pickup == null || destination == null) {
       if (mounted) {
-        setState(() {
-          _showIncomingRide = false;
-        });
-        Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (_) => ActiveRideScreen(
-              approachRoute: _approachRoute.isNotEmpty
-                  ? _approachRoute
-                  : [_currentPickup!],
-              transitRoute: _transitRoute.isNotEmpty
-                  ? _transitRoute
-                  : [_currentDestination!],
-              rideId: _currentRideData!['id'],
-              clientId: _currentRideData!['clientId'],
-              rideData: _currentRideData!,
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Impossible d’ouvrir la course : coordonnées manquantes.'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+      return;
+    }
+
+    _isOpeningRide = true;
+    setState(() {
+      _activeRideData = {...ride, 'id': rideId};
+      _currentPickup = pickup;
+      _currentDestination = destination;
+    });
+
+    final initialApproach = <LatLng>[
+      if (_hasLocationFix) _currentLocation,
+      pickup,
+    ];
+    final initialTransit = <LatLng>[pickup, destination];
+
+    String? nextRideId;
+    try {
+      nextRideId = await Navigator.push<String>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ActiveRideScreen(
+            approachRoute: initialApproach,
+            transitRoute: initialTransit,
+            rideId: rideId,
+            clientId: ride['clientId'] as String? ?? '',
+            rideData: ride,
+            queuedRideListenable: _queuedRideNotifier,
+            onStarted: () {
+              if (mounted && _activeRideData?['id'] == rideId) {
+                setState(() {
+                  _activeRideData = {
+                    ...(_activeRideData ?? <String, dynamic>{}),
+                    'status': 'in_progress',
+                  };
+                });
+                _maybePresentNextRideOffer(_latestPendingRides);
+              }
+            },
+            onCompleted: (_) {
+              if (mounted && _activeRideData?['id'] == rideId) {
+                setState(() {
+                  _activeRideData = {
+                    ...(_activeRideData ?? <String, dynamic>{}),
+                    'status': 'completed',
+                  };
+                });
+              }
+            },
+          ),
+        ),
+      );
+    } catch (e) {
+      debugPrint('Failed to open ActiveRideScreen: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erreur lors de l’ouverture de la course : $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    } finally {
+      _isOpeningRide = false;
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _activeRideData = null;
+    });
+    _setQueuedRide(null);
+    if (nextRideId != null) {
+      final nextRide = await DatabaseService().getRideById(nextRideId);
+      if (nextRide != null && mounted) {
+        await _openAcceptedRide(nextRide);
+        return;
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'La prochaine course est acceptée, mais ses informations sont indisponibles.',
             ),
           ),
-        ).then((_) {
-          if (mounted) {
-            _fetchDailyQuestProgress();
-          }
-        });
+        );
       }
-    });
+    }
+    if (mounted) unawaited(_fetchDailyQuestProgress());
   }
 
-  void _acceptFromRadar(Map<String, dynamic> ride) async {
-    Navigator.pop(context);
-    setState(() {
-      _currentRideData = ride;
-    });
-    await _fetchRouteForRide(ride);
-    _onRideAccepted();
+  void _acceptFromRadar(Map<String, dynamic> ride, BuildContext modalCtx) {
+    if (ModalRoute.of(modalCtx)?.isCurrent == true) {
+      Navigator.pop(modalCtx);
+    }
+    unawaited(_onRideAccepted(rideOverride: ride));
   }
 
-  void _rejectFromRadar(Map<String, dynamic> ride) {
+  void _rejectFromRadar(Map<String, dynamic> ride, BuildContext modalCtx) {
     final rideId = ride['id'] as String;
     setState(() {
       _rejectedFromRadarRides.add(rideId);
@@ -858,12 +1276,12 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
       _radarRidesNotifier.value = List.from(_radarRides);
     });
     // Si le radar est vide après refus, on ferme la bottom sheet
-    if (_radarRides.isEmpty) {
-      Navigator.pop(context);
+    if (_radarRides.isEmpty && ModalRoute.of(modalCtx)?.isCurrent == true) {
+      Navigator.pop(modalCtx);
     }
   }
 
-  void _clearAllRadar() {
+  void _clearAllRadar(BuildContext modalCtx) {
     setState(() {
       for (final ride in _radarRides) {
         _rejectedFromRadarRides.add(ride['id'] as String);
@@ -871,7 +1289,9 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
       _radarRides.clear();
       _radarRidesNotifier.value = [];
     });
-    Navigator.pop(context);
+    if (ModalRoute.of(modalCtx)?.isCurrent == true) {
+      Navigator.pop(modalCtx);
+    }
   }
 
   void _showRadarSheet() {
@@ -881,10 +1301,14 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
       backgroundColor: Colors.transparent,
       builder: (ctx) => RadarBottomSheet(
         ridesNotifier: _radarRidesNotifier,
-        onAccept: _acceptFromRadar,
-        onReject: _rejectFromRadar,
-        onClose: () => Navigator.pop(ctx),
-        onClearAll: _clearAllRadar,
+        onAccept: (ride) => _acceptFromRadar(ride, ctx),
+        onReject: (ride) => _rejectFromRadar(ride, ctx),
+        onClose: () {
+          if (ModalRoute.of(ctx)?.isCurrent == true) {
+            Navigator.pop(ctx);
+          }
+        },
+        onClearAll: () => _clearAllRadar(ctx),
       ),
     );
   }
@@ -959,7 +1383,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
       children: [
         // Map tiles suited for driver (dynamic theme)
         ...buildGmhMapLayers(
-          isDark: _isMapDark,
+          isDark: context.isDark,
           packageName: 'fr.gmhvtc.driver',
         ),
 
@@ -1474,31 +1898,6 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 8),
-                            // Theme Toggle
-                            GestureDetector(
-                              onTap: () {
-                                themeNotifier.value = context.isDark
-                                    ? ThemeMode.light
-                                    : ThemeMode.dark;
-                              },
-                              child: Container(
-                                width: 40,
-                                height: 40,
-                                decoration: BoxDecoration(
-                                  color: context.surface.withAlpha(240),
-                                  shape: BoxShape.circle,
-                                  border: Border.all(color: context.divider),
-                                ),
-                                child: Icon(
-                                  context.isDark
-                                      ? Icons.light_mode
-                                      : Icons.dark_mode,
-                                  color: context.primary,
-                                  size: 18,
-                                ),
-                              ),
-                            ),
                           ],
                         ),
                       ],
@@ -1511,7 +1910,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
             // ═══════ RADAR BUTTON ═══════
             if (_isOnline && _radarRides.isNotEmpty && !_showIncomingRide)
               Positioned(
-                bottom: bottomPadding + 100, // Au-dessus du slider
+                bottom: bottomPadding + 144, // Au-dessus de la barre GPS
                 left: 0,
                 right: 0,
                 child: Center(
@@ -1560,18 +1959,31 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
 
             if (_isOnline)
               Positioned(
-                bottom: bottomPadding + 88,
+                bottom: bottomPadding + 92,
                 left: 20,
                 right: 20,
                 child: Material(
-                  color: Colors.black87,
+                  color: _gpsStatus == 'Position GPS transmise'
+                      ? Colors.green.shade800
+                      : Colors.black87,
                   borderRadius: BorderRadius.circular(12),
-                  child: Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: Text(
-                      _gpsStatus,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.white, fontSize: 12),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () {
+                      setState(() => _gpsStatus = 'Recherche du signal GPS...');
+                      if (LocationService().isTracking) {
+                        unawaited(LocationService().retryInitialPosition());
+                      } else {
+                        unawaited(LocationService().startTracking());
+                      }
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Text(
+                        _gpsStatus,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.white, fontSize: 12),
+                      ),
                     ),
                   ),
                 ),
@@ -1596,11 +2008,50 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
               ),
             ),
 
+            // ═══════ SAFETY SHIELD BUTTON ═══════
+            if (!_showIncomingRide)
+              Positioned(
+                left: 20,
+                bottom: bottomPadding + (_isOnline ? 140 : 100),
+                child: GestureDetector(
+                  onTap: () {
+                    HapticFeedback.mediumImpact();
+                    SafetyToolsSheet.show(
+                      context,
+                      activeRide: _activeRideData,
+                      currentLat: _currentLocation.latitude,
+                      currentLng: _currentLocation.longitude,
+                      isOnline: _isOnline,
+                    );
+                  },
+                  child: Container(
+                    width: 48,
+                    height: 48,
+                    decoration: BoxDecoration(
+                      color: Colors.blueAccent,
+                      shape: BoxShape.circle,
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.blueAccent.withAlpha(110),
+                          blurRadius: 12,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: const Icon(
+                      Icons.shield,
+                      color: Colors.white,
+                      size: 24,
+                    ),
+                  ),
+                ),
+              ),
+
             // ═══════ GPS BUTTON ═══════
             // ═══════ HOME MODE BUTTON ═══════
-            if (_isOnline)
+            if (_isOnline && !_showIncomingRide)
               Positioned(
-                bottom: MediaQuery.of(context).padding.bottom + 90,
+                bottom: bottomPadding + 260,
                 right: 20,
                 child: GestureDetector(
                   onTap: () async {
@@ -1687,15 +2138,18 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
 
             Positioned(
               right: 20,
-              bottom: bottomPadding + (_showIncomingRide ? 350 : 100),
+              bottom: bottomPadding +
+                  (_showIncomingRide ? 350 : (_isOnline ? 140 : 100)),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   GestureDetector(
                     onTap: () {
-                      setState(() {
-                        _isMapDark = !_isMapDark;
-                      });
+                      unawaited(
+                        applyThemePreference(
+                          context.isDark ? 'light' : 'dark',
+                        ),
+                      );
                     },
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 400),
@@ -1715,7 +2169,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
                         ],
                       ),
                       child: Icon(
-                        _isMapDark ? Icons.light_mode : Icons.dark_mode,
+                        context.isDark ? Icons.light_mode : Icons.dark_mode,
                         color: context.primary,
                         size: 22,
                       ),
@@ -1725,6 +2179,18 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
                   GestureDetector(
                     onTap: () {
                       HapticFeedback.lightImpact();
+                      if (_isOnline) {
+                        setState(() => _gpsStatus = 'Recherche du signal GPS...');
+                        if (LocationService().isTracking) {
+                          unawaited(LocationService().retryInitialPosition());
+                        } else {
+                          unawaited(LocationService().startTracking());
+                        }
+                      } else {
+                        unawaited(
+                          LocationService().retryInitialPosition().catchError((_) {}),
+                        );
+                      }
                       _animatedMapMove(_currentLocation, 14.5);
                     },
                     child: AnimatedContainer(
@@ -1755,6 +2221,57 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
               ),
             ),
 
+            // ═══════ ACTIVE RIDE BANNER (SAFETY NET) ═══════
+            if (_activeRideData != null && !_showIncomingRide)
+              Positioned(
+                left: 16,
+                right: 16,
+                bottom: bottomPadding + 92,
+                child: Material(
+                  color: context.online,
+                  borderRadius: BorderRadius.circular(16),
+                  elevation: 6,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(16),
+                    onTap: () {
+                      final ride = _activeRideData;
+                      if (ride != null) unawaited(_openAcceptedRide(ride));
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 14,
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.navigation_rounded,
+                            color: Colors.white,
+                            size: 22,
+                          ),
+                          const SizedBox(width: 12),
+                          const Expanded(
+                            child: Text(
+                              'Course en cours — Reprendre le guidage',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 14,
+                              ),
+                            ),
+                          ),
+                          const Icon(
+                            Icons.arrow_forward_ios_rounded,
+                            color: Colors.white,
+                            size: 16,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
             // ═══════ INCOMING RIDE SHEET ═══════
             if (_showIncomingRide && _currentRideData != null)
               Positioned(
@@ -1767,8 +2284,9 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
                     end: Offset.zero,
                   ).animate(_sheetAnimation),
                   child: IncomingRideSheet(
-                    key: UniqueKey(), // Re-init timer each time
+                    key: ValueKey('incoming_${_currentRideData!['id']}'),
                     rideData: _currentRideData!,
+                    isAccepting: _acceptingRide,
                     onAccept: _onRideAccepted,
                     onDecline: _onRideDeclined,
                   ),
@@ -1777,6 +2295,64 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
           ],
         ),
       ),
+    );
+  }
+
+  Future<void> _signOutFromDrawer() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: context.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Text(
+          'Se déconnecter',
+          style: TextStyle(
+            color: context.textPrimary,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        content: Text(
+          'Voulez-vous vraiment vous déconnecter de votre compte chauffeur ?',
+          style: TextStyle(color: context.textSecondary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Annuler'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: context.offline,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text(
+              'Se déconnecter',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      LocationService().stopTracking();
+      if (uid != null) {
+        await FirebaseFirestore.instance
+            .collection('driver_locations')
+            .doc(uid)
+            .delete()
+            .catchError((_) {});
+      }
+      await FirebaseAuth.instance.signOut();
+    } catch (e) {
+      debugPrint('Sign out error: $e');
+    }
+    if (!mounted) return;
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+      (route) => false,
     );
   }
 
@@ -2070,6 +2646,58 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
                   ),
                 ),
                 _buildDrawerItem(
+                  Icons.bar_chart_rounded,
+                  'Tendances de la demande',
+                  () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const DemandTrendsScreen(),
+                    ),
+                  ),
+                ),
+                _buildDrawerItem(
+                  Icons.tune_rounded,
+                  'Préférences de courses',
+                  () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => RidePreferencesScreen(
+                        allowedCategories: _driverVehicleCategories,
+                      ),
+                    ),
+                  ),
+                ),
+                _buildDrawerItem(
+                  Icons.description_outlined,
+                  'Bon de commande VTC',
+                  () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => BonDeCommandeScreen(
+                        activeRide: _activeRideData,
+                      ),
+                    ),
+                  ),
+                ),
+                _buildDrawerItem(
+                  Icons.inbox_outlined,
+                  'Boîte de réception',
+                  () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const InboxScreen()),
+                  ),
+                ),
+                _buildDrawerItem(
+                  Icons.card_giftcard_rounded,
+                  'Parrainage',
+                  () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const DriverReferralScreen(),
+                    ),
+                  ),
+                ),
+                _buildDrawerItem(
                   Icons.help_outline,
                   'Aide et assistance',
                   () => Navigator.push(
@@ -2097,14 +2725,47 @@ class _DriverHomeScreenState extends State<DriverHomeScreen>
               ],
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.all(20),
-            child: Text(
-              'GMH Driver v1.0.0',
-              style: TextStyle(
-                color: context.textSecondary,
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(context);
+                        unawaited(_signOutFromDrawer());
+                      },
+                      icon: Icon(Icons.logout_rounded, color: context.offline),
+                      label: Text(
+                        'Se déconnecter',
+                        style: TextStyle(
+                          color: context.offline,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        side: BorderSide(color: context.offline.withAlpha(140)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'GMH Driver v1.0.5',
+                    style: TextStyle(
+                      color: context.textSecondary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
               ),
             ),
           ),

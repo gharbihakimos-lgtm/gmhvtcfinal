@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { collection, getDocs, query, where } from 'firebase/firestore';
+import { getFunctions, httpsCallable } from 'firebase/functions';
 import { db } from '../firebase';
 import {
   Search,
@@ -28,6 +29,7 @@ import {
 } from '../utils/adminUsersApi';
 import { downloadCsv } from '../utils/exportCsv';
 import { parseMoney, toDateSafe } from '../utils/firestoreDate';
+import { formatAddress } from '../utils/formatAddress';
 import { getRideStatusBadgeClass, getRideStatusLabel } from '../utils/rideStatus';
 
 interface Client {
@@ -44,6 +46,7 @@ interface Client {
   referralCode: string;
   averageRating?: number;
   ratingCount?: number;
+  unpaidDebtCents?: number;
 }
 
 interface ClientRideSummary {
@@ -124,6 +127,24 @@ export const Clients: React.FC = () => {
     temporaryPassword?: string;
   } | null>(null);
   const [copiedPwd, setCopiedPwd] = useState(false);
+  const [debtBusy, setDebtBusy] = useState(false);
+
+  const handleClearClientDebt = async (client: Client, action: 'paid' | 'waive') => {
+    const label = action === 'paid' ? 'marquer cette dette comme encaissée' : 'annuler cette dette';
+    if (!window.confirm(`Voulez-vous vraiment ${label} pour ${client.firstName} ${client.lastName} ?`)) {
+      return;
+    }
+    setDebtBusy(true);
+    try {
+      const fn = httpsCallable(getFunctions(undefined, 'europe-west1'), 'clearClientDebt');
+      await fn({ clientId: client.id, action });
+      await fetchClients();
+    } catch (err) {
+      window.alert(formatAdminCallableError(err));
+    } finally {
+      setDebtBusy(false);
+    }
+  };
 
   const fetchClients = useCallback(async () => {
     setLoading(true);
@@ -146,6 +167,7 @@ export const Clients: React.FC = () => {
           referralCode: data.referralCode || '',
           averageRating: typeof data.averageRating === 'number' ? data.averageRating : undefined,
           ratingCount: typeof data.ratingCount === 'number' ? data.ratingCount : undefined,
+          unpaidDebtCents: typeof data.unpaidDebtCents === 'number' ? data.unpaidDebtCents : 0,
         });
       });
       setClients(list);
@@ -179,8 +201,8 @@ export const Clients: React.FC = () => {
               id: docSnap.id,
               date: dt ? dt.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '—',
               timeMs: dt ? dt.getTime() : 0,
-              pickup: d.pickup?.address || d.pickupAddress || '—',
-              destination: d.destination?.address || d.destinationAddress || d.dropoff?.address || '—',
+              pickup: formatAddress(d.pickup?.address || d.pickupAddress),
+              destination: formatAddress(d.destination?.address || d.destinationAddress || d.dropoff?.address),
               price: parseMoney(d.finalPrice ?? d.price),
               status: d.status || '—',
             };
@@ -401,11 +423,18 @@ export const Clients: React.FC = () => {
                   <td>{client.phone}</td>
                   <td>{client.homeCity}</td>
                   <td>
-                    {client.disabled ? (
-                      <span className="badge badge-error">Bloqué</span>
-                    ) : (
-                      <span className="badge badge-success">Actif</span>
-                    )}
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      {client.disabled ? (
+                        <span className="badge badge-error">Bloqué</span>
+                      ) : (
+                        <span className="badge badge-success">Actif</span>
+                      )}
+                      {(client.unpaidDebtCents ?? 0) > 0 && (
+                        <span className="badge badge-error">
+                          Dette : {((client.unpaidDebtCents ?? 0) / 100).toFixed(2)} €
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td onClick={(e) => e.stopPropagation()}>
                     <div style={{ display: 'flex', gap: '6px' }}>
@@ -514,6 +543,37 @@ export const Clients: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              {(selectedClient.unpaidDebtCents ?? 0) > 0 && (
+                <div style={{ background: 'rgba(239, 68, 68, 0.14)', border: '1px solid rgba(239, 68, 68, 0.45)', padding: '14px', borderRadius: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                  <div>
+                    <div style={{ fontSize: '0.78rem', color: '#f87171', fontWeight: 700 }}>
+                      Dette client (frais no-show espèces)
+                    </div>
+                    <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#ef4444' }}>
+                      {((selectedClient.unpaidDebtCents ?? 0) / 100).toFixed(2)} €
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <button
+                      className="btn btn-primary"
+                      style={{ background: '#10b981', borderColor: '#10b981', padding: '7px 12px', fontSize: '0.82rem' }}
+                      disabled={debtBusy}
+                      onClick={() => void handleClearClientDebt(selectedClient, 'paid')}
+                    >
+                      Marquer encaissée
+                    </button>
+                    <button
+                      className="btn btn-outline"
+                      style={{ borderColor: '#ef4444', color: '#ef4444', padding: '7px 12px', fontSize: '0.82rem' }}
+                      disabled={debtBusy}
+                      onClick={() => void handleClearClientDebt(selectedClient, 'waive')}
+                    >
+                      Annuler la dette
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {selectedClient.bio && (
                 <div style={{ background: 'rgba(0,0,0,0.2)', padding: '14px', borderRadius: '8px' }}>

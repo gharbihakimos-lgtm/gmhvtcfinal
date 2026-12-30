@@ -7,12 +7,14 @@ class IncomingRideSheet extends StatefulWidget {
   final Map<String, dynamic> rideData;
   final VoidCallback onAccept;
   final VoidCallback onDecline;
+  final bool isAccepting;
 
   const IncomingRideSheet({
     super.key,
     required this.rideData,
     required this.onAccept,
     required this.onDecline,
+    this.isAccepting = false,
   });
 
   @override
@@ -21,29 +23,88 @@ class IncomingRideSheet extends StatefulWidget {
 
 class _IncomingRideSheetState extends State<IncomingRideSheet>
     with SingleTickerProviderStateMixin {
+  // Keep deadlines per rideId so a widget rebuild can never reset the 15s timer.
+  static final Map<String, DateTime> _rideDeadlines = {};
   late AnimationController _timerController;
+  bool _didDecline = false;
+  bool _localAccepting = false;
 
-  // Address formatting is now handled by AddressUtils
+  bool get _busyAccepting => _localAccepting || widget.isAccepting;
 
   @override
   void initState() {
     super.initState();
-    // 15 seconds timer
+    const totalDuration = Duration(seconds: 15);
+    final rideId = widget.rideData['id']?.toString() ?? '';
+    final now = DateTime.now();
+    final existingDeadline = rideId.isNotEmpty ? _rideDeadlines[rideId] : null;
+    final deadline = (existingDeadline != null && existingDeadline.isAfter(now))
+        ? existingDeadline
+        : now.add(totalDuration);
+    if (rideId.isNotEmpty) {
+      _rideDeadlines[rideId] = deadline;
+    }
+
+    final remainingMs = deadline
+        .difference(now)
+        .inMilliseconds
+        .clamp(0, totalDuration.inMilliseconds);
+    final initialValue = 1.0 - (remainingMs / totalDuration.inMilliseconds);
+
+    // Do NOT call setState() on every tick of the AnimationController;
+    // the progress bar is isolated inside an AnimatedBuilder + RepaintBoundary
+    // so the sheet never drops touch events or stalls the UI thread.
     _timerController =
-        AnimationController(vsync: this, duration: const Duration(seconds: 15))
-          ..addListener(() {
-            setState(() {});
-          })
+        AnimationController(vsync: this, duration: totalDuration)
+          ..value = initialValue
           ..addStatusListener((status) {
-            if (status == AnimationStatus.completed) {
-              // Timer finished, decline automatically
+            if (status == AnimationStatus.completed &&
+                !_didDecline &&
+                !_busyAccepting) {
+              _didDecline = true;
+              if (rideId.isNotEmpty) _rideDeadlines.remove(rideId);
               widget.onDecline();
             }
           });
 
-    _timerController.forward();
-    // Vibration forte à l'apparition d'une course
+    if (remainingMs <= 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!_didDecline && !_busyAccepting && mounted) {
+          _didDecline = true;
+          if (rideId.isNotEmpty) _rideDeadlines.remove(rideId);
+          widget.onDecline();
+        }
+      });
+    } else {
+      _timerController.forward(from: initialValue);
+      // Vibration forte à l'apparition d'une nouvelle course seulement
+      if (initialValue < 0.05) {
+        HapticFeedback.heavyImpact();
+      }
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant IncomingRideSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // If parent finished an accept attempt with an error and kept the sheet open,
+    // unlock the button and resume countdown cleanly.
+    if (oldWidget.isAccepting && !widget.isAccepting && _localAccepting) {
+      setState(() => _localAccepting = false);
+      if (!_didDecline && _timerController.value < 1.0) {
+        _timerController.forward();
+      }
+    }
+  }
+
+  void _handleAcceptTap() {
+    if (_busyAccepting || _didDecline) return;
     HapticFeedback.heavyImpact();
+    _timerController.stop();
+    final rideId = widget.rideData['id']?.toString() ?? '';
+    if (rideId.isNotEmpty) _rideDeadlines.remove(rideId);
+    setState(() => _localAccepting = true);
+    widget.onAccept();
   }
 
   @override
@@ -54,16 +115,36 @@ class _IncomingRideSheetState extends State<IncomingRideSheet>
 
   @override
   Widget build(BuildContext context) {
-    final remainingSeconds = (15 * (1 - _timerController.value)).ceil();
+    final approachKm = (widget.rideData['approachDistanceKm'] as num?)
+        ?.toDouble();
+    final approachTime = widget.rideData['approachDurationText'] as String?;
+    final approachLabel = approachKm == null
+        ? '1 min'
+        : '${widget.rideData['approachIsApproximate'] == true ? '≈' : ''}${approachKm.toStringAsFixed(1)} km${approachTime == null ? '' : ' · $approachTime'}';
 
-    return GlassContainer(
+    return Container(
       padding: EdgeInsets.only(
         left: 24,
         right: 24,
         top: 24,
         bottom: MediaQuery.of(context).padding.bottom + 24,
       ),
-      borderRadius: AppTheme.radiusXl,
+      decoration: BoxDecoration(
+        color: context.surface,
+        borderRadius: const BorderRadius.vertical(
+          top: Radius.circular(AppTheme.radiusXl),
+        ),
+        border: Border(
+          top: BorderSide(color: context.divider, width: 1),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withAlpha(context.isDark ? 140 : 45),
+            blurRadius: 28,
+            offset: const Offset(0, -8),
+          ),
+        ],
+      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -146,23 +227,50 @@ class _IncomingRideSheetState extends State<IncomingRideSheet>
               ),
               Positioned(
                 right: 0,
-                child: GestureDetector(
-                  onTap: () {
-                    HapticFeedback.lightImpact();
-                    widget.onDecline();
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      color: context.divider.withAlpha(100),
-                      shape: BoxShape.circle,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if ((((widget.rideData['surge'] ??
+                                    widget.rideData['surgeMultiplier']) as num?)
+                                ?.toDouble() ??
+                            1.0) >
+                        1.01) ...[
+                      Container(
+                        padding: const EdgeInsets.all(5),
+                        decoration: BoxDecoration(
+                          color: Colors.blueAccent.withAlpha(35),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: Colors.blueAccent.withAlpha(140),
+                          ),
+                        ),
+                        child: const Icon(
+                          Icons.bolt_rounded,
+                          color: Colors.blueAccent,
+                          size: 16,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    GestureDetector(
+                      onTap: () {
+                        HapticFeedback.lightImpact();
+                        widget.onDecline();
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: context.divider.withAlpha(100),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          Icons.close,
+                          color: context.textSecondary,
+                          size: 16,
+                        ),
+                      ),
                     ),
-                    child: Icon(
-                      Icons.close,
-                      color: context.textSecondary,
-                      size: 16,
-                    ),
-                  ),
+                  ],
                 ),
               ),
             ],
@@ -170,28 +278,102 @@ class _IncomingRideSheetState extends State<IncomingRideSheet>
           const SizedBox(height: 24),
 
           // Details Row
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: [
-              _buildDetail(
-                Icons.directions_car,
-                'Approche',
-                '1 min',
-              ), // Hardcoded pour le moment
-              Container(width: 1, height: 40, color: context.divider),
-              _buildDetail(
-                Icons.schedule,
-                'Trajet',
-                widget.rideData['durationText'] ?? '18 min',
-              ),
-              Container(width: 1, height: 40, color: context.divider),
-              _buildDetail(
-                Icons.euro,
-                'Prix NET',
-                "${(widget.rideData['price'] ?? 15.50).toStringAsFixed(2)} €",
-                isHighlighted: true,
-              ),
-            ],
+          Builder(
+            builder: (context) {
+              final rawPrice =
+                  ((widget.rideData['price'] ?? 15.50) as num).toDouble();
+              final commissionPct =
+                  ((widget.rideData['commissionPct'] ?? 20) as num).toDouble();
+              final netPrice = (widget.rideData['driverPayout'] as num?)
+                      ?.toDouble() ??
+                  rawPrice * (1 - (commissionPct / 100).clamp(0.0, 0.9));
+              final distanceKm =
+                  (widget.rideData['distanceKm'] as num?)?.toDouble();
+              final paymentMethod =
+                  (widget.rideData['paymentMethod'] ?? 'Carte bancaire')
+                      .toString();
+              final isCash = paymentMethod.toLowerCase().contains('esp');
+
+              return Column(
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      Text(
+                        '${netPrice.toStringAsFixed(2)} €',
+                        style: TextStyle(
+                          color: context.primary,
+                          fontSize: 38,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: -1,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isCash
+                              ? Colors.green.withAlpha(35)
+                              : Colors.blueAccent.withAlpha(35),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          isCash ? 'ESPÈCES' : 'CARTE',
+                          style: TextStyle(
+                            color: isCash ? Colors.green : Colors.blueAccent,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  if (distanceKm != null && distanceKm > 0)
+                    Text(
+                      'Estimation de ${(netPrice / distanceKm).toStringAsFixed(2).replaceAll('.', ',')}€/Km',
+                      style: const TextStyle(
+                        color: Colors.blueAccent,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  const SizedBox(height: 16),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      _buildDetail(
+                        Icons.directions_car,
+                        'Approche',
+                        approachLabel,
+                      ),
+                      Container(width: 1, height: 36, color: context.divider),
+                      _buildDetail(
+                        Icons.route,
+                        'Course',
+                        distanceKm != null
+                            ? '${distanceKm.toStringAsFixed(1)} km'
+                            : (widget.rideData['durationText'] ?? '—'),
+                      ),
+                      Container(width: 1, height: 36, color: context.divider),
+                      _buildDetail(
+                        Icons.schedule,
+                        'Durée',
+                        widget.rideData['durationText'] ??
+                            (widget.rideData['durationMins'] != null
+                                ? '${widget.rideData['durationMins']} min'
+                                : '—'),
+                      ),
+                    ],
+                  ),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 20),
 
@@ -282,71 +464,152 @@ class _IncomingRideSheetState extends State<IncomingRideSheet>
           ),
           const SizedBox(height: 24),
 
-          // Accept Button with Circular Progress
-          GestureDetector(
-            onTap: () {
-              HapticFeedback.heavyImpact();
-              widget.onAccept();
-            },
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                SizedBox(
-                  width: 120,
-                  height: 120,
-                  child: CircularProgressIndicator(
-                    value: 1 - _timerController.value,
-                    strokeWidth: 8,
-                    backgroundColor: context.divider,
-                    valueColor: AlwaysStoppedAnimation<Color>(
-                      remainingSeconds > 5 ? context.online : context.offline,
-                    ),
-                  ),
-                ),
-                Container(
-                  width: 96,
-                  height: 96,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: LinearGradient(
-                      colors: [context.online.withAlpha(200), context.online],
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: context.online.withAlpha(100),
-                        blurRadius: 20,
-                      ),
-                    ],
-                  ),
-                  child: Center(
+          if (widget.rideData['approachFromAddress'] is String) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: context.info.withAlpha(14),
+                borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                border: Border.all(color: context.info.withAlpha(45)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.alt_route, color: context.info, size: 20),
+                  const SizedBox(width: 10),
+                  Expanded(
                     child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          'ACCEPTER',
+                        Text(
+                          'Proposition depuis votre destination actuelle',
                           style: TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w900,
+                            color: context.textPrimary,
                             fontSize: 12,
-                            letterSpacing: 1,
+                            fontWeight: FontWeight.w800,
                           ),
                         ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 3),
                         Text(
-                          '$remainingSeconds',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w900,
-                            fontSize: 24,
+                          widget.rideData['approachFromAddress'] as String,
+                          style: TextStyle(
+                            color: context.textSecondary,
+                            fontSize: 12,
                           ),
                         ),
                       ],
                     ),
                   ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 18),
+          ],
+
+          // Accept Button with Integrated Full-Width Progress Bar (Uber-style)
+          RepaintBoundary(
+            child: Material(
+              color: Colors.transparent,
+              borderRadius: BorderRadius.circular(16),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: _busyAccepting ? null : _handleAcceptTap,
+                splashColor: Colors.white24,
+                highlightColor: Colors.white12,
+                child: AnimatedBuilder(
+                  animation: _timerController,
+                  builder: (context, _) {
+                    final remainingSeconds =
+                        (15 * (1 - _timerController.value)).ceil().clamp(0, 15);
+                    final fillColor = _busyAccepting
+                        ? context.online
+                        : (remainingSeconds > 5
+                              ? context.online
+                              : context.offline);
+                    return Container(
+                      width: double.infinity,
+                      height: 60,
+                      color: context.divider.withAlpha(120),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: FractionallySizedBox(
+                              widthFactor: _busyAccepting
+                                  ? 1.0
+                                  : (1 - _timerController.value).clamp(0.0, 1.0),
+                              heightFactor: 1.0,
+                              child: Container(color: fillColor),
+                            ),
+                          ),
+                          Center(
+                            child: _busyAccepting
+                                ? const Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      SizedBox(
+                                        width: 20,
+                                        height: 20,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2.5,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      SizedBox(width: 12),
+                                      Text(
+                                        'ACCEPTATION...',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w900,
+                                          fontSize: 16,
+                                          letterSpacing: 1.1,
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                : Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      const Text(
+                                        'ACCEPTER',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w900,
+                                          fontSize: 17,
+                                          letterSpacing: 1.2,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 3,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: Colors.black.withAlpha(65),
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                        ),
+                                        child: Text(
+                                          '${remainingSeconds}s',
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontWeight: FontWeight.w900,
+                                            fontSize: 14,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
                 ),
-              ],
+              ),
             ),
           ),
         ],

@@ -26,6 +26,8 @@ class RadarBottomSheet extends StatefulWidget {
 
 class _RadarBottomSheetState extends State<RadarBottomSheet> {
   Timer? _timer;
+  bool _hasPopped = false;
+  String? _acceptingRideId;
 
   @override
   void initState() {
@@ -115,7 +117,11 @@ class _RadarBottomSheetState extends State<RadarBottomSheet> {
                 Builder(
                   builder: (ctx) {
                     WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (mounted && Navigator.canPop(context)) {
+                      if (!_hasPopped &&
+                          mounted &&
+                          ModalRoute.of(context)?.isCurrent == true &&
+                          Navigator.canPop(context)) {
+                        _hasPopped = true;
                         Navigator.pop(context);
                       }
                     });
@@ -198,6 +204,10 @@ class _RadarBottomSheetState extends State<RadarBottomSheet> {
                                       child: Row(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
+                                          if ((((ride['surge'] ?? ride['surgeMultiplier']) as num?)?.toDouble() ?? 1.0) > 1.01) ...[
+                                            const Icon(Icons.bolt_rounded, size: 14, color: Colors.blueAccent),
+                                            const SizedBox(width: 4),
+                                          ],
                                           if (cycleNumber > 1) ...[
                                             Icon(Icons.refresh, size: 10, color: remaining < 15 ? Colors.red : context.primary),
                                             const SizedBox(width: 2),
@@ -248,13 +258,57 @@ class _RadarBottomSheetState extends State<RadarBottomSheet> {
                                 const SizedBox(height: 12),
                                 Row(
                                   children: [
-                                    Text(
-                                      "${(ride['price'] ?? 0.0).toStringAsFixed(2)} €",
-                                      style: TextStyle(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.w900,
-                                        color: context.textPrimary,
-                                      ),
+                                    Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text(
+                                              "${(ride['price'] ?? 0.0).toStringAsFixed(2)} €",
+                                              style: TextStyle(
+                                                fontSize: 18,
+                                                fontWeight: FontWeight.w900,
+                                                color: context.textPrimary,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Builder(
+                                              builder: (context) {
+                                                final method = (ride['paymentMethod'] ?? 'Carte bancaire').toString();
+                                                final isCash = method.toLowerCase().contains('esp');
+                                                return Container(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                                  decoration: BoxDecoration(
+                                                    color: isCash
+                                                        ? Colors.green.withAlpha(35)
+                                                        : Colors.blueAccent.withAlpha(35),
+                                                    borderRadius: BorderRadius.circular(8),
+                                                  ),
+                                                  child: Text(
+                                                    isCash ? 'ESPÈCES' : 'CARTE',
+                                                    style: TextStyle(
+                                                      color: isCash ? Colors.green : Colors.blueAccent,
+                                                      fontSize: 10,
+                                                      fontWeight: FontWeight.w900,
+                                                    ),
+                                                  ),
+                                                );
+                                              },
+                                            ),
+                                          ],
+                                        ),
+                                        if (((ride['distanceKm'] as num?)?.toDouble() ?? 0) > 0)
+                                          Text(
+                                            'Estimation de ${(((ride['price'] ?? 0.0) as num).toDouble() / (ride['distanceKm'] as num).toDouble()).toStringAsFixed(2).replaceAll('.', ',')}€/Km',
+                                            style: const TextStyle(
+                                              color: Colors.blueAccent,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                      ],
                                     ),
                                     const Spacer(),
                                     // Bouton Refuser
@@ -273,7 +327,16 @@ class _RadarBottomSheetState extends State<RadarBottomSheet> {
                                     const SizedBox(width: 8),
                                     // Bouton Accepter
                                     ElevatedButton(
-                                      onPressed: () => widget.onAccept(ride),
+                                      onPressed: _acceptingRideId != null
+                                          ? null
+                                          : () {
+                                              final id = ride['id']?.toString();
+                                              setState(() {
+                                                _hasPopped = true;
+                                                _acceptingRideId = id;
+                                              });
+                                              widget.onAccept(ride);
+                                            },
                                       style: ElevatedButton.styleFrom(
                                         backgroundColor: context.primary,
                                         foregroundColor: context.surface,
@@ -282,7 +345,16 @@ class _RadarBottomSheetState extends State<RadarBottomSheet> {
                                           borderRadius: BorderRadius.circular(20),
                                         ),
                                       ),
-                                      child: const Text('Accepter'),
+                                      child: _acceptingRideId == ride['id']?.toString()
+                                          ? SizedBox(
+                                              width: 16,
+                                              height: 16,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                color: context.surface,
+                                              ),
+                                            )
+                                          : const Text('Accepter'),
                                     ),
                                   ],
                                 ),

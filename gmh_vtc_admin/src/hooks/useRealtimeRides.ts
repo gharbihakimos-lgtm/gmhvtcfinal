@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { collection, query, where, onSnapshot, doc, getDoc, Timestamp } from 'firebase/firestore';
 import { db } from '../firebase';
 import { getParisDayKey, getParisHour, parseMoney, toDateSafe, type TimestampLike } from '../utils/firestoreDate';
+import { formatAddress } from '../utils/formatAddress';
 
 export interface RideData {
   id: string;
@@ -63,23 +64,39 @@ export interface FinancialStats {
 
 type Period = 'today' | 'week' | 'month' | 'year' | 'all';
 
+function getParisStartOfDay(year: number, month: number, day: number): Date {
+  const approxUtc = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
+  const offsetParts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Europe/Paris',
+    timeZoneName: 'shortOffset',
+    hour: '2-digit',
+  }).formatToParts(approxUtc);
+  const tzPart = offsetParts.find((p) => p.type === 'timeZoneName')?.value || 'GMT+1';
+  const match = tzPart.match(/GMT([+-]\d{1,2})(?::(\d{2}))?/);
+  const hours = match ? Number(match[1]) : 1;
+  const mins = match && match[2] ? Number(match[2]) : 0;
+  const totalOffsetMinutes = hours * 60 + (hours < 0 ? -mins : mins);
+  return new Date(Date.UTC(year, month - 1, day, 0, 0, 0) - totalOffsetMinutes * 60 * 1000);
+}
+
 function getStartDate(period: Period): Date | null {
-  const now = new Date();
+  if (period === 'all') return null;
+  const parisKey = getParisDayKey(new Date());
+  const [y, m, d] = parisKey.split('-').map(Number);
   switch (period) {
     case 'today':
-      return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      return getParisStartOfDay(y, m, d);
     case 'week': {
-      const d = new Date(now);
-      const day = d.getDay();
-      const diff = d.getDate() - day + (day === 0 ? -6 : 1);
-      return new Date(d.getFullYear(), d.getMonth(), diff);
+      const ref = new Date(Date.UTC(y, m - 1, d));
+      const day = ref.getUTCDay();
+      const diff = day === 0 ? -6 : 1 - day;
+      ref.setUTCDate(ref.getUTCDate() + diff);
+      return getParisStartOfDay(ref.getUTCFullYear(), ref.getUTCMonth() + 1, ref.getUTCDate());
     }
     case 'month':
-      return new Date(now.getFullYear(), now.getMonth(), 1);
+      return getParisStartOfDay(y, m, 1);
     case 'year':
-      return new Date(now.getFullYear(), 0, 1);
-    case 'all':
-      return null;
+      return getParisStartOfDay(y, 1, 1);
   }
 }
 
@@ -170,14 +187,15 @@ export function useRealtimeRides(period: Period = 'month') {
           const ride: RideData = {
             id: docSnap.id,
             ...data,
-            pickupAddress: data.pickupAddress || data.pickup?.address || data.pickup?.name || '',
-            destinationAddress:
+            pickupAddress: formatAddress(data.pickupAddress || data.pickup?.address || data.pickup?.name, ''),
+            destinationAddress: formatAddress(
               data.destinationAddress ||
-              data.destination?.address ||
-              data.destination?.shortName ||
-              data.dropoff?.address ||
-              data.dropoffAddress ||
+                data.destination?.address ||
+                data.destination?.shortName ||
+                data.dropoff?.address ||
+                data.dropoffAddress,
               '',
+            ),
           } as RideData;
 
           const refDate = toDateSafe(data.completedAt) || toDateSafe(data.createdAt);

@@ -17,6 +17,7 @@ import {
   Navigation,
   Menu,
   X,
+  BarChart3,
 } from 'lucide-react';
 import { useNotificationBadges } from '../hooks/useNotificationBadges';
 import { clearInterfaceCache } from '../clearInterfaceCache';
@@ -70,7 +71,8 @@ export const Layout: React.FC = () => {
   const navItems = [
     { path: '/', label: 'Tableau de bord', icon: <LayoutDashboard size={20} />, badge: 0 },
     { path: '/map', label: 'Carte en direct', icon: <Map size={20} />, badge: 0 },
-    { path: '/drivers', label: 'Chauffeurs', icon: <Car size={20} />, badge: badges.pendingDrivers },
+    { path: '/trends', label: 'Tendances demande', icon: <BarChart3 size={20} />, badge: 0 },
+    { path: '/drivers', label: 'Chauffeurs', icon: <Car size={20} />, badge: badges.pendingDrivers + badges.pendingVehicles },
     { path: '/clients', label: 'Clients', icon: <Users size={20} />, badge: 0 },
     { path: '/rides', label: 'Courses', icon: <Navigation size={20} />, badge: badges.ridesAttention },
     { path: '/earnings', label: 'Suivi financier', icon: <DollarSign size={20} />, badge: 0 },
@@ -186,7 +188,7 @@ export const Layout: React.FC = () => {
                 {navItems.find((i) => i.path === location.pathname)?.label || 'Administration'}
               </h2>
             </div>
-            {(badges.pendingDrivers > 0 || badges.supportOpen > 0 || badges.ridesAttention > 0) && (
+            {(badges.pendingDrivers > 0 || badges.pendingVehicles > 0 || badges.supportOpen > 0 || badges.ridesAttention > 0 || badges.cashCommissionsDue > 0) && (
               <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
                 {badges.ridesAttention > 0 && (
                   <Link to="/rides" style={{ textDecoration: 'none' }}>
@@ -201,6 +203,38 @@ export const Layout: React.FC = () => {
                       fontWeight: '700',
                     }}>
                       {badges.ridesAttention} course{badges.ridesAttention > 1 ? 's' : ''} à traiter
+                    </span>
+                  </Link>
+                )}
+                {badges.cashCommissionsDue > 0 && (
+                  <Link to="/rides" style={{ textDecoration: 'none' }}>
+                    <span style={{
+                      display: 'flex', alignItems: 'center', gap: '6px',
+                      background: 'rgba(148,163,184,0.15)',
+                      border: '1px solid rgba(148,163,184,0.35)',
+                      borderRadius: '20px',
+                      padding: '4px 12px',
+                      fontSize: '0.78rem',
+                      color: '#cbd5e1',
+                      fontWeight: '600',
+                    }}>
+                      {badges.cashCommissionsDue} espèces à compenser
+                    </span>
+                  </Link>
+                )}
+                {badges.pendingVehicles > 0 && (
+                  <Link to="/drivers" style={{ textDecoration: 'none' }}>
+                    <span style={{
+                      display: 'flex', alignItems: 'center', gap: '6px',
+                      background: 'rgba(59,130,246,0.15)',
+                      border: '1px solid rgba(59,130,246,0.4)',
+                      borderRadius: '20px',
+                      padding: '4px 12px',
+                      fontSize: '0.8rem',
+                      color: '#60a5fa',
+                      fontWeight: '700',
+                    }}>
+                      {badges.pendingVehicles} véhicule{badges.pendingVehicles > 1 ? 's' : ''} à valider
                     </span>
                   </Link>
                 )}

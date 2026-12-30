@@ -197,3 +197,23 @@ test('devis : date passée rejetée', async () => {
     (error) => error.code === 'invalid_argument',
   );
 });
+
+test('devis serveur : catégorie Élec acceptée', async () => {
+  stubOsm(10000, 600); // 10 km, 10 min => 2.5 + 16.5 + 3.0 = 22.00 €
+  const { db, written } = fakeDb();
+  const quote = await createRideQuote({
+    db,
+    uid: 'user_elec',
+    input: {
+      pickup: { lat: 48.1113, lng: -1.6794, address: 'Rennes' },
+      destination: { lat: 48.0689, lng: -1.7301, address: 'Aéroport' },
+      vehicleId: 'elec',
+      passengers: 2,
+    },
+    now: NOW,
+  });
+  assert.equal(quote.vehicleId, 'elec');
+  assert.equal(quote.vehicleName, 'Élec');
+  assert.equal(quote.priceCents, 2200);
+  assert.equal(written[0].vehicleId, 'elec');
+});

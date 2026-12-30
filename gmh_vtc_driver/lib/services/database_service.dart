@@ -1,5 +1,4 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 
 class DatabaseService {
@@ -37,6 +36,7 @@ class DatabaseService {
       'workingZone': ['Rennes'],
       'seniority': 'Nouveau',
       'vehicle': 'Berline',
+      'vehicleCategories': ['Éco'],
       'bannerPreset': 'Bleu Minuit',
       'approved': false,
       'status': 'pending_approval',
@@ -96,20 +96,25 @@ class DatabaseService {
         .collection('rides')
         .where('status', isEqualTo: 'pending')
         .where('vehicleType', whereIn: vehicleCategories)
-        .where(
-          Filter.or(
-            Filter('targetDriverId', isEqualTo: driverId),
-            Filter('targetDriverId', isEqualTo: null),
-          ),
-        )
         .snapshots()
         .map((snapshot) {
           final docs = snapshot.docs
               .map((doc) => {...doc.data(), 'id': doc.id})
               .where((ride) {
-                final createdAt = ride['createdAt'] as Timestamp?;
-                if (createdAt == null) return true;
-                return DateTime.now().difference(createdAt.toDate()).inMinutes <
+                final targetDriverId = ride['targetDriverId'] as String?;
+                if (targetDriverId != null && targetDriverId != driverId) {
+                  return false;
+                }
+                final proposedDrivers = ride['proposedDrivers'];
+                if (proposedDrivers is List &&
+                    proposedDrivers.isNotEmpty &&
+                    !proposedDrivers.contains(driverId)) {
+                  return false;
+                }
+                final activeTs =
+                    (ride['activatedAt'] ?? ride['createdAt']) as Timestamp?;
+                if (activeTs == null) return true;
+                return DateTime.now().difference(activeTs.toDate()).inMinutes <
                     15;
               })
               .toList();
@@ -147,6 +152,35 @@ class DatabaseService {
     await _db.collection('rides').doc(rideId).update(data);
   }
 
+  Future<Map<String, dynamic>> acceptRide(String rideId) async {
+    final result = await FirebaseFunctions.instanceFor(
+      region: 'europe-west1',
+    ).httpsCallable('acceptDriverRide').call({'rideId': rideId});
+    return Map<String, dynamic>.from(result.data as Map);
+  }
+
+  Future<void> startRide(
+    String rideId, {
+    double? driverLat,
+    double? driverLng,
+    bool farPickupConfirmed = false,
+  }) async {
+    await FirebaseFunctions.instanceFor(
+      region: 'europe-west1',
+    ).httpsCallable('startDriverRide').call({
+      'rideId': rideId,
+      if (driverLat != null && driverLng != null) 'driverLat': driverLat,
+      if (driverLat != null && driverLng != null) 'driverLng': driverLng,
+      'farPickupConfirmed': farPickupConfirmed,
+    });
+  }
+
+  Future<Map<String, dynamic>?> getRideById(String rideId) async {
+    final snapshot = await _db.collection('rides').doc(rideId).get();
+    if (!snapshot.exists) return null;
+    return {...snapshot.data()!, 'id': snapshot.id};
+  }
+
   // Écouter les mises à jour d'une course
   Stream<DocumentSnapshot> getRideStream(String rideId) {
     return _db.collection('rides').doc(rideId).snapshots();
@@ -160,30 +194,32 @@ class DatabaseService {
     });
   }
 
-  // Terminer la course avec le prix final et le temps d'attente
-  Future<void> completeRide(String rideId, int waitTimeSeconds) async {
-    await FirebaseFunctions.instanceFor(region: 'europe-west1')
+  // Terminer la course avec le prix final, le temps d'attente et la position finale
+  Future<Map<String, dynamic>> completeRide(
+    String rideId,
+    int waitTimeSeconds, {
+    double? driverLat,
+    double? driverLng,
+  }) async {
+    final payload = <String, dynamic>{
+      'rideId': rideId,
+      'waitTimeSeconds': waitTimeSeconds,
+    };
+    if (driverLat != null && driverLng != null) {
+      payload['driverLat'] = driverLat;
+      payload['driverLng'] = driverLng;
+    }
+    final result = await FirebaseFunctions.instanceFor(region: 'europe-west1')
         .httpsCallable('completeDriverRide')
-        .call({'rideId': rideId, 'waitTimeSeconds': waitTimeSeconds});
+        .call(payload);
+    return Map<String, dynamic>.from(result.data as Map);
   }
 
   // Annuler la course par le chauffeur (remet en pending)
   Future<void> cancelRideAsDriver(String rideId, {String? cancelReason}) async {
-    final Map<String, dynamic> data = {
-      'status': 'pending',
-      'driverId': FieldValue.delete(),
-      'driverName': FieldValue.delete(),
-      'driverRatingDisplay': FieldValue.delete(),
-      'targetDriverId': null, // Envoie directement au RADAR
-    };
-    final user = FirebaseAuth.instance.currentUser;
-    if (user != null) {
-      data['declinedDrivers'] = FieldValue.arrayUnion([user.uid]);
-    }
-    if (cancelReason != null) {
-      data['driverCancelReason'] = cancelReason;
-    }
-    await _db.collection('rides').doc(rideId).update(data);
+    await FirebaseFunctions.instanceFor(region: 'europe-west1')
+        .httpsCallable('cancelDriverRide')
+        .call({'rideId': rideId, 'cancelReason': cancelReason ?? ''});
   }
 
   // Lire les frais d'annulation configurés dans config/pricing
@@ -200,24 +236,20 @@ class DatabaseService {
     return 7.0;
   }
 
-  // Annuler la course après attente (no show) avec ou sans frais
+  // Annuler la course après attente (no show) via Cloud Function autoritative
   Future<void> cancelRideWithFee(
     String rideId, {
     required bool chargeFee,
     required String cancelReason,
     double? feeAmount,
   }) async {
-    final resolvedFee = chargeFee
-        ? (feeAmount ?? await getCancellationFee())
-        : 0.0;
-    final Map<String, dynamic> data = {
-      'status': 'cancelled',
-      'cancelledBy': 'driver',
-      'cancelReason': cancelReason,
-      'cancellationFee': resolvedFee,
-      'cancelledAt': FieldValue.serverTimestamp(),
-    };
-    await _db.collection('rides').doc(rideId).update(data);
+    await FirebaseFunctions.instanceFor(region: 'europe-west1')
+        .httpsCallable('cancelDriverRideWithFee')
+        .call({
+          'rideId': rideId,
+          'chargeFee': chargeFee,
+          'cancelReason': cancelReason,
+        });
   }
 
   // Récupérer l'historique des courses terminées

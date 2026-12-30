@@ -48,6 +48,7 @@ class RideQuote {
   final double promoDiscount;
   final double distanceKm;
   final double durationMins;
+  final double surge;
   final String vehicleId;
   final String vehicleName;
   final List<QuoteVehicle> vehicles;
@@ -59,6 +60,7 @@ class RideQuote {
     required this.promoDiscount,
     required this.distanceKm,
     required this.durationMins,
+    this.surge = 1.0,
     required this.vehicleId,
     required this.vehicleName,
     required this.vehicles,
@@ -83,6 +85,7 @@ class RideQuote {
       promoDiscount: (map['promoDiscount'] as num?)?.toDouble() ?? fallback?.promoDiscount ?? 0,
       distanceKm: (map['distanceKm'] as num?)?.toDouble() ?? 0,
       durationMins: (map['durationMins'] as num?)?.toDouble() ?? 0,
+      surge: (map['surge'] as num?)?.toDouble() ?? 1.0,
       vehicleId: (map['vehicleId'] as String?) ?? fallback?.vehicleId ?? '',
       vehicleName: (map['vehicleName'] as String?) ?? fallback?.name ?? '',
       vehicles: vehicles,
@@ -116,7 +119,8 @@ class QuoteService {
       'vehicleId': vehicleId,
       'passengers': passengers,
       if (promoCode != null && promoCode.isNotEmpty) 'promoCode': promoCode,
-      if (scheduledAt != null) 'scheduledAt': scheduledAt.toIso8601String(),
+      if (scheduledAt != null)
+        'scheduledAt': scheduledAt.toUtc().toIso8601String(),
     });
     return RideQuote.fromMap(Map<String, dynamic>.from(result.data as Map));
   }

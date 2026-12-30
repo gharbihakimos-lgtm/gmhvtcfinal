@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'driver_registration_screen.dart';
 import 'pending_approval_screen.dart';
+import 'stripe_payout_setup_screen.dart';
 import '../theme/app_theme.dart';
 import 'driver_home_screen.dart';
 import 'login_screen.dart';
@@ -85,11 +86,22 @@ class _SplashScreenState extends State<SplashScreen>
           final data = doc.data()!;
           final bool hasCompletedOnboarding = data['hasCompletedOnboarding'] ?? false;
           final String status = data['status'] ?? 'pending_approval';
+          final String? stripeParam = Uri.base.queryParameters['stripe'];
+          final bool returningFromStripe =
+              stripeParam == 'return' || stripeParam == 'refresh';
 
           if (!hasCompletedOnboarding) {
             destination = const DriverRegistrationScreen();
-          } else if (status == 'pending_approval') {
-            destination = const PendingApprovalScreen();
+          } else if (returningFromStripe) {
+            destination = StripePayoutSetupScreen(
+              nextScreen: (status == 'pending_approval' || status == 'pending')
+                  ? const PendingApprovalScreen()
+                  : const DriverHomeScreen(),
+            );
+          } else if (status == 'pending_approval' || status == 'pending') {
+            destination = data['stripeBankSetupComplete'] == true
+                ? const PendingApprovalScreen()
+                : const StripePayoutSetupScreen(nextScreen: PendingApprovalScreen());
           } else {
             destination = const DriverHomeScreen();
           }

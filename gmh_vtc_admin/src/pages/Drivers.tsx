@@ -10,6 +10,7 @@ import {
   where,
   updateDoc,
 } from 'firebase/firestore';
+import { getFunctions, httpsCallable } from 'firebase/functions';
 import { db } from '../firebase';
 import { useToast } from '../context/ToastContext';
 import {
@@ -43,6 +44,7 @@ import {
 } from '../utils/adminUsersApi';
 import { downloadCsv } from '../utils/exportCsv';
 import { isDateStringExpired, parseMoney, toDateSafe } from '../utils/firestoreDate';
+import { formatAddress } from '../utils/formatAddress';
 import { getRideStatusBadgeClass, getRideStatusLabel } from '../utils/rideStatus';
 
 interface VehicleDetails {
@@ -80,6 +82,39 @@ interface Driver {
   vehicleCategories: string[];
 }
 
+interface DriverStripeAdminStatus {
+  connected: boolean;
+  accountId: string | null;
+  detailsSubmitted: boolean;
+  hasBankAccount: boolean;
+  payoutsEnabled: boolean;
+  bankName: string | null;
+  bankLast4: string | null;
+  payoutScheduleInterval: string | null;
+  availableEur: number;
+  pendingEur: number;
+  requirementsDue?: string[];
+}
+
+interface DriverVehicle {
+  id: string;
+  brand: string;
+  model: string;
+  registration: string;
+  category: string;
+  status: 'pending' | 'approved' | 'rejected';
+  documents: Record<string, string>;
+}
+
+interface SelfieCheck {
+  id: string;
+  imageUrl: string;
+  status: 'pending' | 'approved' | 'rejected';
+  platform: string;
+  createdAtMs: number;
+  createdAtLabel: string;
+}
+
 interface DriverRideSummary {
   id: string;
   date: string;
@@ -112,7 +147,7 @@ interface DriverFormState {
   emailVerifiedMode: 'keep' | 'verified' | 'unverified';
 }
 
-const VEHICLE_CATEGORIES = ['Éco', 'Confort', 'Premium', 'Van'];
+const VEHICLE_CATEGORIES = ['Éco', 'Élec', 'Confort', 'Premium', 'Van'];
 
 const DOC_LABELS: Record<string, string> = {
   id_recto: "Pièce d'identité (recto)",
@@ -208,6 +243,17 @@ export const Drivers: React.FC = () => {
   const [driverRides, setDriverRides] = useState<DriverRideSummary[]>([]);
   const [loadingDriverRides, setLoadingDriverRides] = useState(false);
 
+  const [driverVehicles, setDriverVehicles] = useState<DriverVehicle[]>([]);
+  const [selfieChecks, setSelfieChecks] = useState<SelfieCheck[]>([]);
+  const [savingSelfieId, setSavingSelfieId] = useState<string | null>(null);
+  const [requestingSelfie, setRequestingSelfie] = useState(false);
+  const [savingVehicleId, setSavingVehicleId] = useState<string | null>(null);
+
+  const [stripeStatus, setStripeStatus] = useState<DriverStripeAdminStatus | null>(null);
+  const [loadingStripeStatus, setLoadingStripeStatus] = useState(false);
+  const [stripeActionBusy, setStripeActionBusy] = useState(false);
+  const [stripeError, setStripeError] = useState('');
+
   const [docReviewsDraft, setDocReviewsDraft] = useState<Record<string, DocumentReview>>({});
   const [savingDocKey, setSavingDocKey] = useState<string | null>(null);
   const [docFeedback, setDocFeedback] = useState('');
@@ -273,10 +319,205 @@ export const Drivers: React.FC = () => {
     };
   }, [fetchDrivers]);
 
+  const loadDriverStripeStatus = useCallback(async (driverId: string) => {
+    setLoadingStripeStatus(true);
+    setStripeError('');
+    try {
+      const call = httpsCallable<{ driverId: string }, DriverStripeAdminStatus>(
+        getFunctions(undefined, 'europe-west1'),
+        'getDriverStripeAdminStatus',
+      );
+      const res = await call({ driverId });
+      setStripeStatus(res.data);
+    } catch (err) {
+      setStripeStatus(null);
+      setStripeError(formatAdminCallableError(err));
+    } finally {
+      setLoadingStripeStatus(false);
+    }
+  }, []);
+
+  const handleUpdatePayoutSchedule = async (interval: 'manual' | 'daily') => {
+    if (!selectedDriver) return;
+    setStripeActionBusy(true);
+    setStripeError('');
+    try {
+      const call = httpsCallable<{ driverId: string; interval: 'manual' | 'daily' }, { interval: string }>(
+        getFunctions(undefined, 'europe-west1'),
+        'updateDriverPayoutSchedule',
+      );
+      await call({ driverId: selectedDriver.id, interval });
+      showToast(
+        interval === 'manual'
+          ? 'Mode de versement passé en manuel (sur bouton).'
+          : 'Mode de versement passé en automatique (quotidien).',
+        'success',
+      );
+      await loadDriverStripeStatus(selectedDriver.id);
+    } catch (err) {
+      setStripeError(formatAdminCallableError(err));
+    } finally {
+      setStripeActionBusy(false);
+    }
+  };
+
+  const handleTriggerDriverPayout = async () => {
+    if (!selectedDriver || !stripeStatus) return;
+    if (stripeStatus.availableEur <= 0) return;
+    if (!window.confirm(
+      `Lancer un virement bancaire Stripe de ${stripeStatus.availableEur.toFixed(2)} € vers le RIB du chauffeur ${selectedDriver.firstName} ${selectedDriver.lastName} ?`,
+    )) return;
+    setStripeActionBusy(true);
+    setStripeError('');
+    try {
+      const call = httpsCallable<
+        { driverId: string; amountEur: number },
+        { payoutId: string; amountEur: number; status: string }
+      >(
+        getFunctions(undefined, 'europe-west1'),
+        'triggerDriverStripePayout',
+      );
+      const res = await call({ driverId: selectedDriver.id, amountEur: stripeStatus.availableEur });
+      showToast(`Virement lancé (${res.data.amountEur.toFixed(2)} € · ${res.data.status}).`, 'success');
+      await loadDriverStripeStatus(selectedDriver.id);
+    } catch (err) {
+      setStripeError(formatAdminCallableError(err));
+    } finally {
+      setStripeActionBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!selectedDriver) return;
+    const unsub = onSnapshot(
+      collection(db, 'drivers', selectedDriver.id, 'vehicles'),
+      (snap) => {
+        setDriverVehicles(
+          snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              brand: data.brand || '',
+              model: data.model || '',
+              registration: data.registration || '',
+              category: data.category || 'Éco',
+              status: data.status === 'approved' ? 'approved' : (data.status === 'rejected' ? 'rejected' : 'pending'),
+              documents: (data.documents && typeof data.documents === 'object') ? data.documents : {},
+            };
+          })
+        );
+      },
+      () => setDriverVehicles([])
+    );
+    return () => {
+      unsub();
+      setDriverVehicles([]);
+    };
+  }, [selectedDriver]);
+
+  useEffect(() => {
+    if (!selectedDriver) return;
+    const unsub = onSnapshot(
+      collection(db, 'drivers', selectedDriver.id, 'selfie_checks'),
+      (snap) => {
+        const items: SelfieCheck[] = snap.docs.map((d) => {
+          const data = d.data();
+          const dt = toDateSafe(data.createdAt);
+          return {
+            id: d.id,
+            imageUrl: typeof data.imageUrl === 'string' ? data.imageUrl : '',
+            status: data.status === 'approved' ? 'approved' : (data.status === 'rejected' ? 'rejected' : 'pending'),
+            platform: typeof data.platform === 'string' ? data.platform : '',
+            createdAtMs: dt ? dt.getTime() : 0,
+            createdAtLabel: dt ? dt.toLocaleString('fr-FR') : 'Date inconnue',
+          };
+        });
+        items.sort((a, b) => b.createdAtMs - a.createdAtMs);
+        setSelfieChecks(items);
+      },
+      () => setSelfieChecks([])
+    );
+    return () => {
+      unsub();
+      setSelfieChecks([]);
+    };
+  }, [selectedDriver]);
+
+  const handleReviewSelfie = async (checkId: string, status: 'approved' | 'rejected') => {
+    if (!selectedDriver) return;
+    setSavingSelfieId(checkId);
+    try {
+      await updateDoc(doc(db, 'drivers', selectedDriver.id, 'selfie_checks', checkId), {
+        status,
+        reviewedAt: serverTimestamp(),
+      });
+    } finally {
+      setSavingSelfieId(null);
+    }
+  };
+
+  const handleRequestSelfieNow = async () => {
+    if (!selectedDriver) return;
+    setRequestingSelfie(true);
+    try {
+      await updateDoc(doc(db, 'drivers', selectedDriver.id), {
+        nextSelfieCheckDueAt: new Date(),
+      });
+      setDocFeedback('Un contrôle selfie sera demandé au chauffeur à sa prochaine mise en ligne.');
+    } finally {
+      setRequestingSelfie(false);
+    }
+  };
+
+  const handleReviewVehicle = async (
+    vehicle: DriverVehicle,
+    status: 'approved' | 'rejected',
+    category: string
+  ) => {
+    if (!selectedDriver) return;
+    setSavingVehicleId(vehicle.id);
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'drivers', selectedDriver.id, 'vehicles', vehicle.id), {
+        status,
+        category,
+        updatedAt: serverTimestamp(),
+      });
+      if (status === 'approved' && !selectedDriver.vehicleCategories.includes(category)) {
+        const nextCats = [...selectedDriver.vehicleCategories, category];
+        batch.update(doc(db, 'drivers', selectedDriver.id), {
+          vehicleCategories: nextCats,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      await logAdminAudit(`vehicle_${status}`, 'driver_vehicle', `${selectedDriver.id}/${vehicle.id}`, {
+        category,
+        registration: vehicle.registration,
+      });
+      showToast(
+        status === 'approved'
+          ? `Véhicule ${vehicle.brand} ${vehicle.model} validé (${category}).`
+          : `Véhicule ${vehicle.brand} ${vehicle.model} refusé.`,
+        status === 'approved' ? 'success' : 'error'
+      );
+    } catch (err) {
+      console.error(err);
+      showToast("Impossible de mettre à jour ce véhicule.", 'error');
+    } finally {
+      setSavingVehicleId(null);
+    }
+  };
+
   const openDriverDossier = (driver: Driver) => {
     setSelectedDriver(driver);
     setDocReviewsDraft(driver.documentReviews || {});
     setDocFeedback('');
+    setStripeStatus(null);
+    setStripeError('');
+    if (driver.stripeAccountId) {
+      void loadDriverStripeStatus(driver.id);
+    }
     setDriverRides([]);
     setLoadingDriverRides(true);
     void getDocs(query(collection(db, 'rides'), where('driverId', '==', driver.id)))
@@ -289,8 +530,8 @@ export const Drivers: React.FC = () => {
               id: docSnap.id,
               date: dt ? dt.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '—',
               timeMs: dt ? dt.getTime() : 0,
-              pickup: d.pickup?.address || d.pickupAddress || '—',
-              destination: d.destination?.address || d.destinationAddress || d.dropoff?.address || '—',
+              pickup: formatAddress(d.pickup?.address || d.pickupAddress),
+              destination: formatAddress(d.destination?.address || d.destinationAddress || d.dropoff?.address),
               price: parseMoney(d.finalPrice ?? d.price),
               status: d.status || '—',
             };
@@ -497,11 +738,22 @@ export const Drivers: React.FC = () => {
   };
 
   const updateStatus = async (id: string, newStatus: string): Promise<boolean> => {
+    const targetDriver = drivers.find((d) => d.id === id) || selectedDriver;
+    if (
+      newStatus === 'approved' &&
+      (!targetDriver || targetDriver.vehicleCategories.length === 0)
+    ) {
+      alert(
+        'Veuillez cocher et enregistrer au moins une catégorie de véhicule (ex. Éco) avant de valider ce chauffeur.'
+      );
+      return false;
+    }
     try {
       const batch = writeBatch(db);
       batch.update(doc(db, 'drivers', id), {
         status: newStatus,
         approved: newStatus === 'approved',
+        ...(newStatus === 'approved' ? { docsExpiredSuspended: false, expiredDocumentKeys: [] } : {}),
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
@@ -823,6 +1075,168 @@ export const Drivers: React.FC = () => {
               </section>
 
               <section style={{ margin: '0 0 24px', padding: '16px', borderRadius: '10px', background: 'rgba(0,0,0,0.2)' }}>
+                <h3 style={{ margin: '0 0 6px', fontSize: '1rem' }}>Véhicules soumis par le chauffeur ({driverVehicles.length})</h3>
+                {driverVehicles.length === 0 ? (
+                  <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', margin: '8px 0 0' }}>
+                    Aucun véhicule supplémentaire soumis.
+                  </p>
+                ) : (
+                  <div style={{ display: 'grid', gap: '12px', marginTop: '10px' }}>
+                    {driverVehicles.map((v) => {
+                      const docEntries: Array<[string, string]> = [
+                        ['carte_grise', 'Carte grise'],
+                        ['assurance_onereuse', 'Assurance onéreuse'],
+                        ['macaron', 'Macaron VTC'],
+                        ['car_photo', 'Photo'],
+                      ];
+                      return (
+                        <div key={v.id} style={{ padding: '12px', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.08)', background: 'rgba(15,23,42,0.5)' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                            <div>
+                              <strong>{v.brand} {v.model}</strong> <span style={{ color: 'var(--text-secondary)', fontSize: '0.82rem' }}>({v.registration})</span>
+                            </div>
+                            <span className={`badge ${v.status === 'approved' ? 'badge-success' : v.status === 'rejected' ? 'badge-danger' : 'badge-warning'}`}>
+                              {v.status === 'approved' ? 'Validé' : v.status === 'rejected' ? 'Refusé' : 'En attente'}
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '8px' }}>
+                            {docEntries.map(([key, label]) =>
+                              v.documents[key] ? (
+                                <a
+                                  key={key}
+                                  href={v.documents[key]}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="btn btn-outline"
+                                  style={{ padding: '3px 8px', fontSize: '0.75rem' }}
+                                >
+                                  {label}
+                                </a>
+                              ) : null
+                            )}
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginTop: '10px' }}>
+                            <select
+                              className="input-field"
+                              style={{ maxWidth: '160px', padding: '5px 8px', fontSize: '0.82rem' }}
+                              value={v.category}
+                              disabled={savingVehicleId === v.id}
+                              onChange={(e) => {
+                                const newCat = e.target.value;
+                                setDriverVehicles((prev) =>
+                                  prev.map((item) => (item.id === v.id ? { ...item, category: newCat } : item))
+                                );
+                              }}
+                            >
+                              {VEHICLE_CATEGORIES.map((cat) => (
+                                <option key={cat} value={cat}>{cat}</option>
+                              ))}
+                            </select>
+                            <button
+                              className="btn btn-primary"
+                              style={{ padding: '5px 10px', fontSize: '0.78rem', background: 'var(--success-color)' }}
+                              disabled={savingVehicleId === v.id}
+                              onClick={() => void handleReviewVehicle(v, 'approved', v.category)}
+                            >
+                              Valider ({v.category})
+                            </button>
+                            <button
+                              className="btn btn-outline"
+                              style={{ padding: '5px 10px', fontSize: '0.78rem', borderColor: 'var(--error-color)', color: 'var(--error-color)' }}
+                              disabled={savingVehicleId === v.id}
+                              onClick={() => void handleReviewVehicle(v, 'rejected', v.category)}
+                            >
+                              Refuser
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              <section style={{ margin: '0 0 24px', padding: '16px', borderRadius: '10px', background: 'rgba(0,0,0,0.2)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
+                  <h3 style={{ fontSize: '1rem', margin: 0 }}>RIB et versements Stripe Connect</h3>
+                  {selectedDriver.stripeAccountId && (
+                    <button
+                      className="btn btn-outline"
+                      style={{ padding: '4px 10px', fontSize: '0.78rem' }}
+                      disabled={loadingStripeStatus || stripeActionBusy}
+                      onClick={() => void loadDriverStripeStatus(selectedDriver.id)}
+                    >
+                      {loadingStripeStatus ? 'Chargement…' : 'Actualiser'}
+                    </button>
+                  )}
+                </div>
+                {!selectedDriver.stripeAccountId ? (
+                  <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', margin: 0 }}>
+                    Ce chauffeur n’a pas encore configuré son RIB sur Stripe Connect.
+                  </p>
+                ) : loadingStripeStatus && !stripeStatus ? (
+                  <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', margin: 0 }}>
+                    Vérification du compte Stripe…
+                  </p>
+                ) : stripeStatus ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '0.85rem' }}>
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      <span className={`badge ${stripeStatus.payoutsEnabled && stripeStatus.hasBankAccount ? 'badge-success' : 'badge-warning'}`}>
+                        {stripeStatus.payoutsEnabled && stripeStatus.hasBankAccount
+                          ? 'Versements actifs'
+                          : stripeStatus.hasBankAccount
+                            ? 'Vérification Stripe en cours'
+                            : 'RIB manquant'}
+                      </span>
+                      {stripeStatus.hasBankAccount && (
+                        <span style={{ color: 'var(--text-secondary)' }}>
+                          {stripeStatus.bankName || 'Banque'} •••• {stripeStatus.bankLast4 || '****'}
+                        </span>
+                      )}
+                      <span style={{ color: 'var(--text-secondary)', fontFamily: 'monospace', fontSize: '0.78rem' }}>
+                        {stripeStatus.accountId}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
+                      <div>Disponible : <strong style={{ color: '#10b981' }}>{stripeStatus.availableEur.toFixed(2)} €</strong></div>
+                      <div>En attente : <strong>{stripeStatus.pendingEur.toFixed(2)} €</strong></div>
+                      <div>
+                        Mode : <strong>{stripeStatus.payoutScheduleInterval === 'manual' ? 'Manuel (sur bouton)' : `Automatique (${stripeStatus.payoutScheduleInterval || 'daily'})`}</strong>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      <button
+                        className="btn btn-outline"
+                        style={{ padding: '6px 12px', fontSize: '0.8rem' }}
+                        disabled={stripeActionBusy}
+                        onClick={() => void handleUpdatePayoutSchedule(stripeStatus.payoutScheduleInterval === 'manual' ? 'daily' : 'manual')}
+                      >
+                        {stripeStatus.payoutScheduleInterval === 'manual'
+                          ? 'Passer en versements automatiques'
+                          : 'Passer en versements manuels'}
+                      </button>
+                      <button
+                        className="btn btn-primary"
+                        style={{ padding: '6px 12px', fontSize: '0.8rem' }}
+                        disabled={stripeActionBusy || !stripeStatus.payoutsEnabled || stripeStatus.availableEur <= 0}
+                        onClick={() => void handleTriggerDriverPayout()}
+                      >
+                        {stripeActionBusy ? 'En cours…' : `Lancer un virement (${stripeStatus.availableEur.toFixed(2)} €)`}
+                      </button>
+                    </div>
+                    <p style={{ color: 'var(--text-secondary)', fontSize: '0.75rem', margin: 0 }}>
+                      Le RIB complet n’est jamais stocké dans l’application : il est géré et vérifié par Stripe.
+                    </p>
+                  </div>
+                ) : null}
+                {stripeError && (
+                  <p style={{ color: 'var(--error-color)', fontSize: '0.82rem', marginTop: '8px', marginBottom: 0 }}>
+                    {stripeError}
+                  </p>
+                )}
+              </section>
+
+              <section style={{ margin: '0 0 24px', padding: '16px', borderRadius: '10px', background: 'rgba(0,0,0,0.2)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
                   <h3 style={{ fontSize: '1rem', margin: 0 }}>Historique des courses ({driverRides.length})</h3>
                   <span className="badge badge-success">
@@ -857,6 +1271,99 @@ export const Drivers: React.FC = () => {
                         ))}
                       </tbody>
                     </table>
+                  </div>
+                )}
+              </section>
+
+              <section style={{ margin: '0 0 24px', padding: '16px', borderRadius: '10px', background: 'rgba(0,0,0,0.2)', border: '1px solid rgba(59,130,246,0.25)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
+                  <h3 style={{ margin: 0, fontSize: '1rem' }}>
+                    Contrôles selfie d&apos;identité ({selfieChecks.length})
+                  </h3>
+                  <button
+                    className="btn btn-outline"
+                    style={{ padding: '5px 10px', fontSize: '0.8rem', borderColor: 'rgba(59,130,246,0.5)', color: '#60a5fa' }}
+                    onClick={() => void handleRequestSelfieNow()}
+                    disabled={requestingSelfie}
+                  >
+                    {requestingSelfie ? 'Planification…' : 'Demander un selfie maintenant'}
+                  </button>
+                </div>
+
+                {selfieChecks.length === 0 ? (
+                  <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', margin: 0 }}>
+                    Aucun contrôle selfie aléatoire envoyé pour le moment.
+                  </p>
+                ) : (
+                  <div style={{ display: 'grid', gap: '14px' }}>
+                    {selfieChecks.map((check) => (
+                      <div key={check.id} style={{ padding: '12px', borderRadius: '10px', border: '1px solid rgba(255,255,255,0.08)', background: 'rgba(15,23,42,0.5)' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
+                          <span style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                            {check.createdAtLabel}{check.platform ? ` • ${check.platform}` : ''}
+                          </span>
+                          <span className={`badge ${check.status === 'approved' ? 'badge-success' : check.status === 'rejected' ? 'badge-danger' : 'badge-warning'}`}>
+                            {check.status === 'approved' ? 'Validé' : check.status === 'rejected' ? 'Refusé' : 'À vérifier'}
+                          </span>
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '12px', alignItems: 'start' }}>
+                          <div>
+                            <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+                              Selfie de référence (inscription)
+                            </div>
+                            {selectedDriver.documents?.photo ? (
+                              <a href={selectedDriver.documents.photo} target="_blank" rel="noopener noreferrer">
+                                <img
+                                  src={selectedDriver.documents.photo}
+                                  alt="Référence chauffeur"
+                                  style={{ width: '100%', maxHeight: '200px', objectFit: 'cover', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.12)' }}
+                                />
+                              </a>
+                            ) : (
+                              <div style={{ padding: '24px 12px', textAlign: 'center', fontSize: '0.78rem', color: 'var(--text-secondary)', borderRadius: '8px', border: '1px dashed rgba(255,255,255,0.15)' }}>
+                                Aucune photo de référence
+                              </div>
+                            )}
+                          </div>
+                          <div>
+                            <div style={{ fontSize: '0.75rem', color: '#60a5fa', marginBottom: '4px' }}>
+                              Selfie de contrôle
+                            </div>
+                            {check.imageUrl ? (
+                              <a href={check.imageUrl} target="_blank" rel="noopener noreferrer">
+                                <img
+                                  src={check.imageUrl}
+                                  alt="Selfie de contrôle"
+                                  style={{ width: '100%', maxHeight: '200px', objectFit: 'cover', borderRadius: '8px', border: '1px solid rgba(59,130,246,0.4)' }}
+                                />
+                              </a>
+                            ) : (
+                              <div style={{ padding: '24px 12px', textAlign: 'center', fontSize: '0.78rem', color: 'var(--text-secondary)', borderRadius: '8px', border: '1px dashed rgba(255,255,255,0.15)' }}>
+                                Image indisponible
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', gap: '8px', marginTop: '10px' }}>
+                          <button
+                            className="btn btn-primary"
+                            style={{ padding: '5px 12px', fontSize: '0.78rem' }}
+                            disabled={savingSelfieId === check.id || check.status === 'approved'}
+                            onClick={() => void handleReviewSelfie(check.id, 'approved')}
+                          >
+                            Valider
+                          </button>
+                          <button
+                            className="btn btn-outline"
+                            style={{ padding: '5px 12px', fontSize: '0.78rem', borderColor: 'var(--error-color)', color: 'var(--error-color)' }}
+                            disabled={savingSelfieId === check.id || check.status === 'rejected'}
+                            onClick={() => void handleReviewSelfie(check.id, 'rejected')}
+                          >
+                            Refuser
+                          </button>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
               </section>

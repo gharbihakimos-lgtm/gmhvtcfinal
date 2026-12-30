@@ -56,8 +56,19 @@ class PricingService {
       basePrice: 2.00,
       pricePerKm: 1.50,
       pricePerMin: 0.25,
-      minimumPrice: 7.00,
+      minimumPrice: 10.60,
       estimatedArrivalMin: 3,
+    ),
+    VehicleOption(
+      id: 'elec',
+      name: 'Élec',
+      description: 'Véhicule 100% électrique',
+      icon: Icons.electric_car_rounded,
+      basePrice: 2.50,
+      pricePerKm: 1.65,
+      pricePerMin: 0.30,
+      minimumPrice: 11.00,
+      estimatedArrivalMin: 4,
     ),
     VehicleOption(
       id: 'confort',
@@ -67,7 +78,7 @@ class PricingService {
       basePrice: 3.50,
       pricePerKm: 1.90,
       pricePerMin: 0.35,
-      minimumPrice: 10.00,
+      minimumPrice: 12.00,
       estimatedArrivalMin: 5,
     ),
     VehicleOption(
@@ -78,7 +89,7 @@ class PricingService {
       basePrice: 6.00,
       pricePerKm: 2.80,
       pricePerMin: 0.50,
-      minimumPrice: 15.00,
+      minimumPrice: 16.00,
       estimatedArrivalMin: 7,
     ),
     VehicleOption(
@@ -89,7 +100,7 @@ class PricingService {
       basePrice: 5.00,
       pricePerKm: 2.20,
       pricePerMin: 0.40,
-      minimumPrice: 12.00,
+      minimumPrice: 14.00,
       estimatedArrivalMin: 9,
     ),
     VehicleOption(
@@ -100,7 +111,7 @@ class PricingService {
       basePrice: 6.00,
       pricePerKm: 2.00,
       pricePerMin: 0.40,
-      minimumPrice: 15.00,
+      minimumPrice: 16.00,
       estimatedArrivalMin: 12,
     ),
   ];
@@ -109,6 +120,7 @@ class PricingService {
       List<VehicleOption>.from(_defaultVehicleOptions);
   static double _nightSurge = 1.20;
   static double _weekendSurge = 1.00;
+  static double _commissionRate = 0.15;
   static StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _configSub;
 
   /// Incremented whenever Firestore `config/pricing` updates.
@@ -141,9 +153,13 @@ class PricingService {
   static void applyConfigMap(Map<String, dynamic> data) {
     final globalMin = _toPositiveDouble(data['clientBaseFare']);
     final globalPerKm = _toPositiveDouble(data['perKmRate']);
+    final rawCommission = _toPositiveDouble(data['commission']);
     final night = _toPositiveDouble(data['nightSurge']);
     final weekend = _toPositiveDouble(data['weekendSurge']);
 
+    if (rawCommission != null && rawCommission <= 90) {
+      _commissionRate = rawCommission / 100.0;
+    }
     if (night != null && night >= 1.0) _nightSurge = night;
     if (weekend != null && weekend >= 1.0) _weekendSurge = weekend;
 
@@ -211,6 +227,17 @@ class PricingService {
     );
   }
 
+  /// Plancher légal ARPE France (9 € net/course, 1 €/km, 30 €/h = 0,50 €/min).
+  static double _arpeMinGrossEuros(double distanceKm, double durationMinutes) {
+    final rate = _commissionRate.clamp(0.0, 0.90);
+    final byKm = (distanceKm > 0 ? distanceKm : 0.0) * 1.0;
+    final byMin = (durationMinutes > 0 ? durationMinutes : 0.0) * 0.5;
+    double minNet = 9.0;
+    if (byKm > minNet) minNet = byKm;
+    if (byMin > minNet) minNet = byMin;
+    return (minNet / (1.0 - rate) * 100.0).ceilToDouble() / 100.0;
+  }
+
   /// Calculates the ride price for a given [vehicle] and [route] using live config.
   static double calculatePrice(
     VehicleOption vehicle,
@@ -219,6 +246,9 @@ class PricingService {
   }) {
     final liveVehicle = _resolveLiveVehicle(vehicle);
     final surge = _activeSurgeMultiplier(DateTime.now());
+    final distRounded = (route.distanceKm * 100).roundToDouble() / 100.0;
+    final durRounded = (route.durationMinutes * 10).roundToDouble() / 10.0;
+    final arpeFloor = _arpeMinGrossEuros(distRounded, durRounded);
 
     if (liveVehicle.id == 'group') {
       final van = _vehicleOptions.firstWhere((v) => v.id == 'van');
@@ -237,23 +267,29 @@ class PricingService {
       }
 
       final baseGroupVehiclePrice = liveVehicle.basePrice +
-          (route.distanceKm * liveVehicle.pricePerKm) +
-          (route.durationMinutes * liveVehicle.pricePerMin);
+          (distRounded * liveVehicle.pricePerKm) +
+          (durRounded * liveVehicle.pricePerMin);
 
       final totalForOne = baseGroupVehiclePrice * surge;
-      final singleVehiclePrice = totalForOne < liveVehicle.minimumPrice
-          ? liveVehicle.minimumPrice
-          : totalForOne;
+      double singleVehiclePrice = totalForOne;
+      if (liveVehicle.minimumPrice > singleVehiclePrice) {
+        singleVehiclePrice = liveVehicle.minimumPrice;
+      }
+      if (arpeFloor > singleVehiclePrice) {
+        singleVehiclePrice = arpeFloor;
+      }
 
       return singleVehiclePrice * fleet.length;
     }
 
     final base = liveVehicle.basePrice +
-        (route.distanceKm * liveVehicle.pricePerKm) +
-        (route.durationMinutes * liveVehicle.pricePerMin);
+        (distRounded * liveVehicle.pricePerKm) +
+        (durRounded * liveVehicle.pricePerMin);
 
-    final total = base * surge;
-    return total < liveVehicle.minimumPrice ? liveVehicle.minimumPrice : total;
+    double total = base * surge;
+    if (liveVehicle.minimumPrice > total) total = liveVehicle.minimumPrice;
+    if (arpeFloor > total) total = arpeFloor;
+    return total;
   }
 
   static String formatPrice(double price) {

@@ -2,6 +2,12 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 
+class LocationPermissionStatus {
+  final bool granted;
+  final String? message;
+  const LocationPermissionStatus({required this.granted, this.message});
+}
+
 class LocationService {
   static final LocationService _instance = LocationService._internal();
   factory LocationService() => _instance;
@@ -16,45 +22,90 @@ class LocationService {
   Position? get currentPosition => _currentPosition;
   bool get isTracking => _positionStreamSubscription != null;
 
-  Future<bool> checkAndRequestPermissions() async {
-    bool serviceEnabled;
-    LocationPermission permission;
-
-    serviceEnabled = await Geolocator.isLocationServiceEnabled();
-    if (!serviceEnabled) {
-      debugPrint('Les services de localisation sont désactivés.');
-      return false;
-    }
-
-    permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
-      if (permission == LocationPermission.denied) {
-        debugPrint('Les permissions de localisation sont refusées');
-        return false;
+  Future<LocationPermissionStatus> checkAndRequestPermissionsDetailed() async {
+    try {
+      if (!kIsWeb) {
+        final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+        if (!serviceEnabled) {
+          return const LocationPermissionStatus(
+            granted: false,
+            message: 'Les services de localisation sont désactivés.',
+          );
+        }
       }
-    }
 
-    if (permission == LocationPermission.deniedForever) {
-      debugPrint(
-        'Les permissions de localisation sont refusées de façon permanente.',
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+        if (permission == LocationPermission.denied) {
+          return const LocationPermissionStatus(
+            granted: false,
+            message:
+                'Localisation refusée. Autorisez-la dans le navigateur (icône cadenas/réglages).',
+          );
+        }
+      }
+
+      if (permission == LocationPermission.deniedForever) {
+        return const LocationPermissionStatus(
+          granted: false,
+          message:
+              'Localisation bloquée. Réactivez-la dans les paramètres du site/téléphone.',
+        );
+      }
+
+      return const LocationPermissionStatus(granted: true);
+    } catch (e) {
+      return LocationPermissionStatus(
+        granted: false,
+        message: 'Erreur de permission GPS : $e',
       );
-      return false;
     }
+  }
 
-    return true;
+  Future<bool> checkAndRequestPermissions() async {
+    final status = await checkAndRequestPermissionsDetailed();
+    if (!status.granted && status.message != null) {
+      debugPrint(status.message);
+    }
+    return status.granted;
+  }
+
+  /// Tries a high-accuracy fix briefly, then falls back to low/network accuracy
+  /// so desktop browsers (without hardware GPS) resolve immediately.
+  Future<Position> getCurrentPositionWithFallback() async {
+    try {
+      return await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 6),
+        ),
+      );
+    } catch (_) {
+      return await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.low,
+          timeLimit: Duration(seconds: 12),
+        ),
+      );
+    }
   }
 
   Future<void> startTracking() async {
-    final hasPermission = await checkAndRequestPermissions();
-    if (!hasPermission) return;
+    final permStatus = await checkAndRequestPermissionsDetailed();
+    if (!permStatus.granted) {
+      _locationController.addError(
+        permStatus.message ?? 'Permission GPS refusée.',
+      );
+      return;
+    }
 
     late LocationSettings locationSettings;
 
     if (kIsWeb) {
       locationSettings = const LocationSettings(
-        accuracy: LocationAccuracy.high,
-        distanceFilter: 10,
+        accuracy: LocationAccuracy.medium,
+        distanceFilter: 0,
       );
     } else if (defaultTargetPlatform == TargetPlatform.android) {
       locationSettings = AndroidSettings(
@@ -97,25 +148,43 @@ class LocationService {
             _locationController.addError(e);
           },
         );
-    // Request an initial fix without blocking the online toggle. The browser
-    // can take time to obtain a position, especially on a stationary device.
+    // Request an initial fix without blocking the online toggle.
     unawaited(_publishInitialPosition());
+  }
+
+  Future<void> retryInitialPosition() async {
+    final permStatus = await checkAndRequestPermissionsDetailed();
+    if (!permStatus.granted) {
+      _locationController.addError(
+        permStatus.message ?? 'Permission GPS refusée.',
+      );
+      return;
+    }
+    try {
+      final position = await getCurrentPositionWithFallback();
+      _currentPosition = position;
+      _locationController.add(position);
+    } catch (error) {
+      debugPrint('Position initiale indisponible : $error');
+      _locationController.addError(
+        'Position GPS introuvable. Vérifiez la localisation du navigateur/appareil.',
+      );
+    }
   }
 
   Future<void> _publishInitialPosition() async {
     try {
-      final position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 20),
-        ),
-      );
+      final position = await getCurrentPositionWithFallback();
       if (!isTracking) return;
       _currentPosition = position;
       _locationController.add(position);
     } catch (error) {
       debugPrint('Position initiale indisponible : $error');
-      if (isTracking) _locationController.addError(error);
+      if (isTracking) {
+        _locationController.addError(
+          'Position GPS introuvable. Vérifiez la localisation du navigateur/appareil.',
+        );
+      }
     }
   }
 

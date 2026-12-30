@@ -15,6 +15,7 @@ import {
 import { getFunctions, httpsCallable } from 'firebase/functions';
 import { db } from '../firebase';
 import { useToast } from '../context/ToastContext';
+import { formatAddress } from '../utils/formatAddress';
 import {
   Search,
   Download,
@@ -23,6 +24,7 @@ import {
   UserCheck,
   Ban,
   RotateCcw,
+  AlertTriangle,
   CalendarClock,
   Navigation,
   Plus,
@@ -63,7 +65,14 @@ interface Ride {
   acceptedByDriverName?: string;
   pickup: { name?: string; address?: string };
   destination: { shortName?: string; address?: string };
-  paymentSettlement?: { status: string; commission?: number };
+  paymentSettlement?: {
+    status: string;
+    commission?: number;
+    remainingDueCents?: number;
+    cashCommissionDeductedCents?: number;
+    deductedFromRideId?: string;
+  };
+  adminNotificationDismissed?: boolean;
   cancelReason?: string;
   cancelledBy?: string;
   clientRating?: number;
@@ -72,6 +81,14 @@ interface Ride {
   driverFeedback?: string;
   distanceKm?: number;
   durationMins?: number;
+  safetyCheckRequired?: boolean;
+  safetyCheckStatus?: string;
+  safetyCheckReason?: string;
+  dropoffDistanceMeters?: number;
+  paymentReviewStatus?: string;
+  originalFinalPrice?: number;
+  safetyCheckDriverResponse?: { status?: string; incidentType?: string; note?: string };
+  safetyCheckClientResponse?: { status?: string; incidentType?: string; note?: string };
   createdAt: TimestampLike | null;
   scheduledAt?: TimestampLike | null;
 }
@@ -108,9 +125,16 @@ function mapRideDoc(id: string, data: DocumentData, source: 'rides' | 'scheduled
     driverName: data.driverName || '',
     acceptedByDriverId: data.acceptedByDriverId || '',
     acceptedByDriverName: data.acceptedByDriverName || '',
-    pickup: data.pickup || { address: data.pickupAddress || 'Inconnue' },
-    destination: data.destination || data.dropoff || { address: destFallback },
+    pickup: {
+      ...(data.pickup || {}),
+      address: formatAddress(data.pickup?.address || data.pickupAddress, 'Inconnue'),
+    },
+    destination: {
+      ...(data.destination || data.dropoff || {}),
+      address: formatAddress(data.destination?.address || destFallback, 'Inconnue'),
+    },
     paymentSettlement: data.paymentSettlement,
+    adminNotificationDismissed: data.adminNotificationDismissed === true,
     cancelReason: data.cancelReason || data.driverCancelReason || '',
     cancelledBy: data.cancelledBy || '',
     clientRating: typeof data.clientRating === 'number' ? data.clientRating : undefined,
@@ -119,6 +143,14 @@ function mapRideDoc(id: string, data: DocumentData, source: 'rides' | 'scheduled
     driverFeedback: data.driverFeedback || '',
     distanceKm: typeof data.distanceKm === 'number' ? data.distanceKm : undefined,
     durationMins: typeof data.durationMins === 'number' ? data.durationMins : undefined,
+    safetyCheckRequired: data.safetyCheckRequired === true,
+    safetyCheckStatus: data.safetyCheckStatus || undefined,
+    safetyCheckReason: data.safetyCheckReason || undefined,
+    dropoffDistanceMeters: typeof data.dropoffDistanceMeters === 'number' ? data.dropoffDistanceMeters : undefined,
+    paymentReviewStatus: data.paymentReviewStatus || undefined,
+    originalFinalPrice: typeof data.originalFinalPrice === 'number' ? data.originalFinalPrice : undefined,
+    safetyCheckDriverResponse: data.safetyCheckDriverResponse || undefined,
+    safetyCheckClientResponse: data.safetyCheckClientResponse || undefined,
     createdAt: data.createdAt || null,
     scheduledAt: data.scheduledAt || data.scheduledTime || null,
   };
@@ -131,10 +163,12 @@ interface ClientOption {
 
 export const Rides: React.FC = () => {
   const { showToast } = useToast();
-  const [tab, setTab] = useState<'all' | 'scheduled'>('all');
+  const [tab, setTab] = useState<'all' | 'scheduled' | 'review'>('all');
   const [rides, setRides] = useState<Ride[]>([]);
   const [scheduledLegacy, setScheduledLegacy] = useState<Ride[]>([]);
   const [approvedDrivers, setApprovedDrivers] = useState<ApprovedDriverOption[]>([]);
+  const [driverNamesMap, setDriverNamesMap] = useState<Record<string, string>>({});
+  const [clientNamesMap, setClientNamesMap] = useState<Record<string, string>>({});
   const [clientsList, setClientsList] = useState<ClientOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [retrying, setRetrying] = useState<string | null>(null);
@@ -175,26 +209,34 @@ export const Rides: React.FC = () => {
         getDocs(collection(db, 'users')).catch(() => null),
       ]);
       const list: ApprovedDriverOption[] = [];
+      const dMap: Record<string, string> = {};
       driverSnap.forEach((docSnap) => {
         const d = docSnap.data();
+        const displayName = `${d.firstName || ''} ${d.lastName || ''}`.trim() || d.email || docSnap.id.slice(0, 8);
+        dMap[docSnap.id] = displayName;
         if (d.status === 'approved') {
           list.push({
             id: docSnap.id,
-            name: `${d.firstName || ''} ${d.lastName || ''}`.trim() || d.email || docSnap.id.slice(0, 8),
+            name: displayName,
             vehicleCategories: Array.isArray(d.vehicleCategories) ? d.vehicleCategories : [],
           });
         }
       });
+      setDriverNamesMap(dMap);
       setApprovedDrivers(list);
       if (clientSnap) {
+        const cMap: Record<string, string> = {};
         const cList: ClientOption[] = clientSnap.docs.map((docSnap) => {
           const c = docSnap.data();
+          const displayName = `${c.firstName || ''} ${c.lastName || ''}`.trim() || c.email || docSnap.id.slice(0, 8);
+          cMap[docSnap.id] = displayName;
           return {
             id: docSnap.id,
-            name: `${c.firstName || ''} ${c.lastName || ''}`.trim() || c.email || docSnap.id.slice(0, 8),
+            name: displayName,
           };
         });
         cList.sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+        setClientNamesMap(cMap);
         setClientsList(cList);
       }
     } catch (err) {
@@ -242,6 +284,21 @@ export const Rides: React.FC = () => {
     return () => { active = false; };
   }, [fetchRides, fetchDrivers]);
 
+  const resolveClientName = useCallback((ride: Ride) => {
+    if (ride.vehicleType === 'Bonus Quête') return 'Bonus quotidien';
+    if (ride.clientName && ride.clientName.trim()) return ride.clientName.trim();
+    if (ride.clientId && clientNamesMap[ride.clientId]) return clientNamesMap[ride.clientId];
+    return ride.clientId ? `Client (${ride.clientId.slice(0, 6)})` : '—';
+  }, [clientNamesMap]);
+
+  const resolveDriverName = useCallback((ride: Ride) => {
+    if (ride.driverName && ride.driverName.trim()) return ride.driverName.trim();
+    if (ride.acceptedByDriverName && ride.acceptedByDriverName.trim()) return ride.acceptedByDriverName.trim();
+    if (ride.driverId && driverNamesMap[ride.driverId]) return driverNamesMap[ride.driverId];
+    if (ride.acceptedByDriverId && driverNamesMap[ride.acceptedByDriverId]) return driverNamesMap[ride.acceptedByDriverId];
+    return '';
+  }, [driverNamesMap]);
+
   const getStatusBadge = (status: string) => (
     <span className={getRideStatusBadgeClass(status)}>{getRideStatusLabel(status)}</span>
   );
@@ -250,15 +307,41 @@ export const Rides: React.FC = () => {
     if (ride.refundId) return `Remboursée (${getRefundStatusLabel(ride.refundStatus)})`;
     if (ride.stripeTransferId) return 'Transfert enregistré';
     switch (ride.paymentSettlement?.status) {
-      case 'transferred': return 'Transfert chauffeur effectué';
-      case 'cash_commission_due': return 'Commission espèces à récupérer';
+      case 'transferred': {
+        const deducted = ride.paymentSettlement?.cashCommissionDeductedCents || 0;
+        return deducted > 0
+          ? `Transfert effectué (−${(deducted / 100).toFixed(2)} € espèces)`
+          : 'Transfert chauffeur effectué';
+      }
+      case 'offset_by_cash_commission':
+        return 'Compensée par commissions espèces';
+      case 'cash_deducted':
+        return 'Commission espèces déduite des gains CB';
+      case 'cash_promo_subsidy_due':
+        return 'Promo GMH supérieure à la commission (crédit chauffeur)';
+      case 'cash_commission_due': {
+        const rem = ride.paymentSettlement?.remainingDueCents;
+        return rem !== undefined && rem > 0
+          ? `Commission espèces à déduire (${(rem / 100).toFixed(2)} €)`
+          : 'Commission espèces à déduire';
+      }
       case 'cash_recorded': return 'Espèces reçues et saisies';
+      case 'pending_admin_review': return 'En attente de vérification admin (non encaissé)';
+      case 'cancelled_by_admin': return 'Annulé par admin (0 % / remboursé)';
+      case 'cancellation_fee_transferred': return "Frais d'annulation virés au chauffeur";
+      case 'cancellation_fee_review': return "Frais d'annulation capturés (virement à vérifier)";
       case 'cancellation_fee_captured': return "Frais d'annulation prélevés";
+      case 'client_debt_recorded': return "Dette client enregistrée (no-show espèces)";
+      case 'client_debt_settled': return "Dette client encaissée";
+      case 'client_debt_waived': return "Dette client annulée";
       case 'balance_due': return 'Solde client à régler';
       case 'retry_needed': return 'Nouvelle tentative nécessaire';
       case 'review': return 'À vérifier';
       case 'cancelled': return 'Paiement annulé / remboursé';
-      default: return ride.status === 'completed' ? 'Non confirmé' : ride.paymentMethod || '—';
+      case 'bonus_manual': return 'Bonus manuel (hors cycle de course)';
+      default:
+        if (ride.vehicleType === 'Bonus Quête') return 'Bonus manuel (hors cycle de course)';
+        return ride.status === 'completed' ? 'Non confirmé' : ride.paymentMethod || '—';
     }
   };
 
@@ -332,10 +415,46 @@ export const Rides: React.FC = () => {
     }
   };
 
+  const handleMarkTreated = async (ride: Ride) => {
+    setActionBusy(true);
+    setMessage('');
+    setErrorMsg('');
+    try {
+      const targetCollection = ride.source === 'scheduled_rides' ? 'scheduled_rides' : 'rides';
+      await updateDoc(doc(db, targetCollection, ride.id), {
+        adminNotificationDismissed: true,
+        adminNotificationDismissedAt: serverTimestamp(),
+      });
+      await logAdminAudit('ride_notification_dismissed', 'ride', ride.id, {
+        status: ride.status,
+        settlementStatus: ride.paymentSettlement?.status || '',
+      });
+      setRides((prev) =>
+        prev.map((r) => (r.id === ride.id && r.source === ride.source ? { ...r, adminNotificationDismissed: true } : r))
+      );
+      showToast('Notification effacée (course marquée traitée).', 'success');
+    } catch (err) {
+      console.error(err);
+      setErrorMsg("Impossible de marquer la notification comme traitée.");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   const handleAssignDriver = async (ride: Ride) => {
     if (!assignDriverId) return;
     const driver = approvedDrivers.find((d) => d.id === assignDriverId);
     if (!driver) return;
+    if (
+      ride.vehicleType &&
+      ride.vehicleType !== 'Bonus Quête' &&
+      !driver.vehicleCategories.includes(ride.vehicleType)
+    ) {
+      setErrorMsg(
+        `Le chauffeur ${driver.name} n'est pas habilité pour la catégorie « ${ride.vehicleType} ». Ajoutez cette catégorie dans sa fiche chauffeur avant de l'assigner.`
+      );
+      return;
+    }
     setActionBusy(true);
     setMessage('');
     setErrorMsg('');
@@ -348,12 +467,26 @@ export const Rides: React.FC = () => {
           acceptedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+      } else if (ride.status === 'pending') {
+        // Keep status 'pending' so the driver's app immediately receives the
+        // incoming ride alert and accepts it through acceptDriverRide.
+        await updateDoc(doc(db, targetCollection, ride.id), {
+          driverId: null,
+          driverName: '',
+          targetDriverId: driver.id,
+          proposedDrivers: [driver.id],
+          declinedDrivers: [],
+          assignedByAdmin: true,
+          activatedAt: serverTimestamp(),
+          adminDispatchAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
       } else {
         await updateDoc(doc(db, targetCollection, ride.id), {
           driverId: driver.id,
           driverName: driver.name,
           targetDriverId: driver.id,
-          status: 'accepted',
+          adminDispatchAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       }
@@ -409,7 +542,39 @@ export const Rides: React.FC = () => {
     });
   }, [rides, scheduledLegacy]);
 
-  const activeList = tab === 'scheduled' ? scheduledRides : rides;
+  const reviewRides = useMemo(() => {
+    return rides.filter(
+      (r) =>
+        r.paymentReviewStatus === 'pending_admin_review' ||
+        (r.safetyCheckRequired &&
+          r.safetyCheckStatus !== 'resolved_ok' &&
+          r.safetyCheckStatus !== 'resolved_by_admin')
+    );
+  }, [rides]);
+
+  const handleResolvePaymentReview = async (rideId: string, decision: 'full' | 'half' | 'none') => {
+    const labelMap = {
+      full: 'Paiement intégral (100 %)',
+      half: 'Paiement à 50 %',
+      none: 'Pas de paiement (0 %)',
+    };
+    setActionBusy(true);
+    setErrorMsg('');
+    try {
+      const fn = httpsCallable(getFunctions(undefined, 'europe-west1'), 'resolveRidePaymentReview');
+      await fn({ rideId, decision });
+      showToast(`Décision enregistrée : ${labelMap[decision]}`, 'success');
+      setMessage(`Course vérifiée : ${labelMap[decision]}`);
+      await fetchRides();
+    } catch (err) {
+      console.error(err);
+      setErrorMsg(formatAdminCallableError(err));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const activeList = tab === 'scheduled' ? scheduledRides : tab === 'review' ? reviewRides : rides;
 
   const handleCreateManualRide = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -424,12 +589,49 @@ export const Rides: React.FC = () => {
     }
     setCreating(true);
     try {
+      const geocodeAddress = async (queryText: string): Promise<{ lat: number; lng: number } | null> => {
+        try {
+          const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=fr&q=${encodeURIComponent(queryText)}`;
+          const res = await fetch(url, { headers: { 'Accept-Language': 'fr' } });
+          if (!res.ok) return null;
+          const results = (await res.json()) as Array<{ lat?: string; lon?: string }>;
+          if (!Array.isArray(results) || results.length === 0) return null;
+          const lat = Number(results[0].lat);
+          const lng = Number(results[0].lon);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+          return { lat, lng };
+        } catch {
+          return null;
+        }
+      };
+
+      const [pickupCoords, destCoords] = await Promise.all([
+        geocodeAddress(newRide.pickupAddress.trim()),
+        geocodeAddress(newRide.destinationAddress.trim()),
+      ]);
+      if (!pickupCoords || !destCoords) {
+        showToast(
+          `Adresse introuvable (${!pickupCoords ? 'départ' : 'destination'}). Précisez le numéro, la rue, le code postal et la ville.`,
+          'error'
+        );
+        setCreating(false);
+        return;
+      }
+
       const selectedDriver = approvedDrivers.find((d) => d.id === newRide.driverId);
+      if (selectedDriver && !selectedDriver.vehicleCategories.includes(newRide.vehicleType)) {
+        showToast(
+          `${selectedDriver.name} n'a pas la catégorie « ${newRide.vehicleType} ».`,
+          'error'
+        );
+        setCreating(false);
+        return;
+      }
       const selectedClient = clientsList.find((c) => c.id === newRide.clientId);
       const scheduledDate = newRide.scheduledFor ? new Date(newRide.scheduledFor) : null;
       const isScheduled = scheduledDate && !Number.isNaN(scheduledDate.getTime()) && scheduledDate.getTime() > Date.now();
       const paymentMethod = newRide.vehicleType === 'Groupe' ? 'Espèces' : newRide.paymentMethod;
-      const status = isScheduled ? 'scheduled' : selectedDriver ? 'accepted' : 'pending';
+      const status = isScheduled ? 'scheduled' : 'pending';
       const resolvedClientName = newRide.clientName.trim() || selectedClient?.name || 'Client téléphone';
 
       const payload: Record<string, unknown> = {
@@ -442,12 +644,17 @@ export const Rides: React.FC = () => {
         basePrice: price,
         paymentMethod,
         pickupAddress: newRide.pickupAddress.trim(),
-        pickup: { address: newRide.pickupAddress.trim() },
+        pickupLat: pickupCoords.lat,
+        pickupLng: pickupCoords.lng,
+        pickup: { address: newRide.pickupAddress.trim(), lat: pickupCoords.lat, lng: pickupCoords.lng },
         destinationAddress: newRide.destinationAddress.trim(),
-        destination: { address: newRide.destinationAddress.trim() },
-        dropoff: { address: newRide.destinationAddress.trim() },
+        destinationLat: destCoords.lat,
+        destinationLng: destCoords.lng,
+        destination: { address: newRide.destinationAddress.trim(), lat: destCoords.lat, lng: destCoords.lng },
+        dropoff: { address: newRide.destinationAddress.trim(), lat: destCoords.lat, lng: destCoords.lng },
         createdBy: 'admin',
         createdAt: serverTimestamp(),
+        activatedAt: serverTimestamp(),
       };
       if (isScheduled && scheduledDate) {
         payload.scheduledAt = Timestamp.fromDate(scheduledDate);
@@ -457,9 +664,15 @@ export const Rides: React.FC = () => {
           payload.acceptedAt = serverTimestamp();
         }
       } else if (selectedDriver) {
-        payload.driverId = selectedDriver.id;
-        payload.driverName = selectedDriver.name;
         payload.targetDriverId = selectedDriver.id;
+        payload.proposedDrivers = [selectedDriver.id];
+        payload.declinedDrivers = [];
+        payload.assignedByAdmin = true;
+        payload.adminDispatchAt = serverTimestamp();
+      } else {
+        payload.targetDriverId = null;
+        payload.proposedDrivers = [];
+        payload.declinedDrivers = [];
       }
 
       const ref = await addDoc(collection(db, 'rides'), payload);
@@ -516,14 +729,13 @@ export const Rides: React.FC = () => {
       return (
         ride.id.toLowerCase().includes(term) ||
         (ride.groupId || '').toLowerCase().includes(term) ||
-        (ride.clientName || '').toLowerCase().includes(term) ||
-        (ride.driverName || '').toLowerCase().includes(term) ||
-        (ride.acceptedByDriverName || '').toLowerCase().includes(term) ||
+        resolveClientName(ride).toLowerCase().includes(term) ||
+        resolveDriverName(ride).toLowerCase().includes(term) ||
         (ride.pickup.address || ride.pickup.name || '').toLowerCase().includes(term) ||
         (ride.destination.address || ride.destination.shortName || '').toLowerCase().includes(term)
       );
     });
-  }, [activeList, search, statusFilter, paymentFilter, settlementFilter, dateFrom, dateTo, tab]);
+  }, [activeList, search, statusFilter, paymentFilter, settlementFilter, dateFrom, dateTo, tab, resolveClientName, resolveDriverName]);
 
   const exportRidesCsv = () => {
     downloadCsv(
@@ -552,11 +764,11 @@ export const Rides: React.FC = () => {
         toDateSafe(r.createdAt)?.toLocaleString('fr-FR') || '',
         toDateSafe(r.scheduledAt)?.toLocaleString('fr-FR') || '',
         getRideStatusLabel(r.status),
-        r.clientName || r.clientId || '',
-        r.driverName || r.acceptedByDriverName || r.driverId || '',
+        resolveClientName(r),
+        resolveDriverName(r),
         r.vehicleType || '',
-        r.pickup.address || r.pickup.name || '',
-        r.destination.address || r.destination.shortName || '',
+        formatAddress(r.pickup.address || r.pickup.name, ''),
+        formatAddress(r.destination.address || r.destination.shortName, ''),
         r.price.toFixed(2),
         r.finalPrice !== undefined ? r.finalPrice.toFixed(2) : '',
         r.commissionAmount !== undefined ? r.commissionAmount.toFixed(2) : '',
@@ -578,6 +790,9 @@ export const Rides: React.FC = () => {
           </button>
           <button className={`tab-btn ${tab === 'scheduled' ? 'active' : ''}`} onClick={() => setTab('scheduled')}>
             <CalendarClock size={15} /> Réservations programmées ({scheduledRides.length})
+          </button>
+          <button className={`tab-btn ${tab === 'review' ? 'active' : ''}`} onClick={() => setTab('review')} style={reviewRides.length > 0 ? { color: '#f59e0b' } : undefined}>
+            <AlertTriangle size={15} /> À vérifier ({reviewRides.length})
           </button>
         </div>
 
@@ -678,15 +893,17 @@ export const Rides: React.FC = () => {
                 const dateLabel = dateObj
                   ? dateObj.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
                   : '—';
-                const assignedDriver = ride.driverName || ride.acceptedByDriverName;
-                const priceDisplay = ride.finalPrice ?? ride.price;
+                const isBonus = ride.vehicleType === 'Bonus Quête';
+                const clientLabel = resolveClientName(ride);
+                const assignedDriver = resolveDriverName(ride);
+                const priceDisplay = isBonus ? (ride.tipAmount ?? 0) : (ride.finalPrice ?? ride.price);
 
                 return (
                   <tr key={`${ride.source}-${ride.id}`} onClick={() => { setSelectedRide(ride); setAssignDriverId(''); }} style={{ cursor: 'pointer' }}>
                     <td style={{ whiteSpace: 'nowrap' }}>{dateLabel}</td>
                     <td>
                       <div style={{ fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                        <span>{ride.clientName || (ride.clientId ? ride.clientId.slice(0, 8) : '—')}</span>
+                        <span style={{ fontWeight: 500, color: isBonus ? '#fbbf24' : 'inherit' }}>{clientLabel}</span>
                         {ride.groupId && (
                           <span className="badge badge-info" style={{ fontSize: '0.65rem' }} title={`Groupe ${ride.groupId}`}>
                             Groupe {ride.groupId.slice(0, 4)}
@@ -696,6 +913,11 @@ export const Rides: React.FC = () => {
                       <div style={{ fontSize: '0.75rem', color: assignedDriver ? 'var(--text-secondary)' : '#fbbf24' }}>
                         {assignedDriver || 'Aucun chauffeur'}
                       </div>
+                      {(ride.clientId || ride.driverId) && !isBonus && (
+                        <div style={{ fontSize: '0.65rem', color: 'var(--text-secondary)', opacity: 0.55, fontFamily: 'monospace' }}>
+                          #{ride.id.slice(0, 6)}
+                        </div>
+                      )}
                     </td>
                     <td style={{ maxWidth: '260px' }}>
                       <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: '0.85rem' }}>
@@ -705,25 +927,49 @@ export const Rides: React.FC = () => {
                         → {ride.destination.address || ride.destination.shortName || 'Inconnue'}
                       </div>
                     </td>
-                    <td style={{ fontWeight: '600', whiteSpace: 'nowrap' }}>{priceDisplay.toFixed(2)} €</td>
+                    <td style={{ fontWeight: '600', whiteSpace: 'nowrap', color: isBonus ? '#10b981' : 'inherit' }}>
+                      {isBonus ? `+${priceDisplay.toFixed(2)} €` : `${priceDisplay.toFixed(2)} €`}
+                    </td>
                     <td>{getStatusBadge(ride.status)}</td>
                     <td style={{ fontSize: '0.82rem' }}>
                       <div>{paymentLabel(ride)}</div>
                       {ride.status === 'completed' && ['review', 'retry_needed'].includes(ride.paymentSettlement?.status || '') && (
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+                          <button
+                            className="btn btn-outline"
+                            style={{ padding: '3px 8px', fontSize: '0.75rem' }}
+                            disabled={retrying !== null}
+                            onClick={(e) => { e.stopPropagation(); void retrySettlement(ride.id); }}
+                          >
+                            Relancer
+                          </button>
+                          {!ride.adminNotificationDismissed && (
+                            <button
+                              className="btn btn-outline"
+                              style={{ padding: '3px 8px', fontSize: '0.75rem', borderColor: 'var(--success-color)', color: 'var(--success-color)' }}
+                              disabled={actionBusy}
+                              onClick={(e) => { e.stopPropagation(); void handleMarkTreated(ride); }}
+                            >
+                              Traité
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      {ride.status === 'scheduled' && !ride.acceptedByDriverId && !ride.adminNotificationDismissed && (
                         <button
                           className="btn btn-outline"
-                          style={{ marginTop: 4, padding: '3px 8px', fontSize: '0.75rem' }}
-                          disabled={retrying !== null}
-                          onClick={(e) => { e.stopPropagation(); void retrySettlement(ride.id); }}
+                          style={{ marginTop: 4, padding: '3px 8px', fontSize: '0.75rem', borderColor: 'var(--success-color)', color: 'var(--success-color)' }}
+                          disabled={actionBusy}
+                          onClick={(e) => { e.stopPropagation(); void handleMarkTreated(ride); }}
                         >
-                          Relancer
+                          Traité
                         </button>
                       )}
                       {ride.paymentSettlement?.status === 'cash_commission_due' && (
                         <button
                           className="btn btn-outline"
                           style={{ marginTop: 4, padding: '3px 8px', fontSize: '0.75rem' }}
-                          onClick={(e) => { e.stopPropagation(); void recordCash(ride.id, ride.paymentSettlement?.commission ?? 0); }}
+                          onClick={(e) => { e.stopPropagation(); void recordCash(ride.id, ride.paymentSettlement?.remainingDueCents ?? ride.paymentSettlement?.commission ?? 0); }}
                         >
                           Saisir reçu
                         </button>
@@ -783,11 +1029,21 @@ export const Rides: React.FC = () => {
                 </div>
                 <div style={{ background: 'rgba(0,0,0,0.2)', padding: '12px', borderRadius: '8px' }}>
                   <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Client</div>
-                  <div style={{ fontSize: '0.9rem' }}>{selectedRide.clientName || selectedRide.clientId || '—'}</div>
+                  <div style={{ fontSize: '0.9rem' }}>{resolveClientName(selectedRide)}</div>
+                  {selectedRide.clientId && (
+                    <div style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', opacity: 0.65, fontFamily: 'monospace', marginTop: 2 }}>
+                      ID : {selectedRide.clientId}
+                    </div>
+                  )}
                 </div>
                 <div style={{ background: 'rgba(0,0,0,0.2)', padding: '12px', borderRadius: '8px' }}>
                   <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Chauffeur</div>
-                  <div style={{ fontSize: '0.9rem' }}>{selectedRide.driverName || selectedRide.acceptedByDriverName || selectedRide.driverId || 'Non assigné'}</div>
+                  <div style={{ fontSize: '0.9rem' }}>{resolveDriverName(selectedRide) || 'Non assigné'}</div>
+                  {(selectedRide.driverId || selectedRide.acceptedByDriverId) && (
+                    <div style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', opacity: 0.65, fontFamily: 'monospace', marginTop: 2 }}>
+                      ID : {selectedRide.driverId || selectedRide.acceptedByDriverId}
+                    </div>
+                  )}
                 </div>
                 <div style={{ background: 'rgba(0,0,0,0.2)', padding: '12px', borderRadius: '8px' }}>
                   <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Catégorie / Paiement</div>
@@ -822,6 +1078,69 @@ export const Rides: React.FC = () => {
                 </div>
               )}
 
+              {(selectedRide.safetyCheckRequired || selectedRide.paymentReviewStatus === 'pending_admin_review') && (
+                <div style={{ background: 'rgba(245, 158, 11, 0.12)', border: '1px solid rgba(245, 158, 11, 0.4)', padding: '14px', borderRadius: '10px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                    <strong style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#f59e0b' }}>
+                      <AlertTriangle size={16} /> Vérification de sécurité / paiement
+                    </strong>
+                    <span style={{ fontSize: '0.8rem', opacity: 0.85 }}>
+                      Statut : {selectedRide.paymentReviewStatus || selectedRide.safetyCheckStatus || 'pending_admin_review'}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '0.84rem', display: 'grid', gap: '4px' }}>
+                    <div>
+                      Raison : {selectedRide.safetyCheckReason === 'both'
+                        ? 'Fin rapide + hors zone (±200 m)'
+                        : selectedRide.safetyCheckReason === 'early_completion'
+                          ? 'Course terminée très rapidement'
+                          : 'Fin de course hors zone (±200 m)'}
+                      {selectedRide.dropoffDistanceMeters !== undefined ? ` (${selectedRide.dropoffDistanceMeters} m)` : ''}
+                    </div>
+                    <div>
+                      Chauffeur : {selectedRide.safetyCheckDriverResponse?.status === 'ok'
+                        ? 'Ça va, merci'
+                        : selectedRide.safetyCheckDriverResponse?.status === 'incident'
+                          ? `Incident — ${selectedRide.safetyCheckDriverResponse.incidentType || 'Autre'}${selectedRide.safetyCheckDriverResponse.note ? ` (${selectedRide.safetyCheckDriverResponse.note})` : ''}`
+                          : 'En attente de réponse'}
+                    </div>
+                    <div>
+                      Client : {selectedRide.safetyCheckClientResponse?.status === 'ok'
+                        ? 'Ça va, merci'
+                        : selectedRide.safetyCheckClientResponse?.status === 'incident'
+                          ? `Incident — ${selectedRide.safetyCheckClientResponse.incidentType || 'Autre'}${selectedRide.safetyCheckClientResponse.note ? ` (${selectedRide.safetyCheckClientResponse.note})` : ''}`
+                          : 'En attente de réponse'}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '4px' }}>
+                    <button
+                      className="btn btn-primary"
+                      style={{ background: '#10b981', borderColor: '#10b981', padding: '7px 12px', fontSize: '0.82rem' }}
+                      disabled={actionBusy}
+                      onClick={() => void handleResolvePaymentReview(selectedRide.id, 'full')}
+                    >
+                      Paiement intégral (100 %)
+                    </button>
+                    <button
+                      className="btn btn-outline"
+                      style={{ borderColor: '#f59e0b', color: '#f59e0b', padding: '7px 12px', fontSize: '0.82rem' }}
+                      disabled={actionBusy}
+                      onClick={() => void handleResolvePaymentReview(selectedRide.id, 'half')}
+                    >
+                      Paiement à 50 %
+                    </button>
+                    <button
+                      className="btn btn-outline"
+                      style={{ borderColor: '#ef4444', color: '#ef4444', padding: '7px 12px', fontSize: '0.82rem' }}
+                      disabled={actionBusy}
+                      onClick={() => void handleResolvePaymentReview(selectedRide.id, 'none')}
+                    >
+                      Pas de paiement (0 %)
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {(selectedRide.clientRating || selectedRide.driverRating) && (
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                   {selectedRide.clientRating && (
@@ -852,11 +1171,14 @@ export const Rides: React.FC = () => {
                       onChange={(e) => setAssignDriverId(e.target.value)}
                     >
                       <option value="">Sélectionner un chauffeur validé...</option>
-                      {approvedDrivers.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.name} {d.vehicleCategories.length ? `(${d.vehicleCategories.join(', ')})` : ''}
-                        </option>
-                      ))}
+                      {approvedDrivers.map((d) => {
+                        const compatible = !selectedRide.vehicleType || d.vehicleCategories.includes(selectedRide.vehicleType);
+                        return (
+                          <option key={d.id} value={d.id} disabled={!compatible}>
+                            {d.name} {d.vehicleCategories.length ? `(${d.vehicleCategories.join(', ')})` : '(Aucune catégorie)'}{!compatible ? ' — incompatible' : ''}
+                          </option>
+                        );
+                      })}
                     </select>
                     <button
                       className="btn btn-primary"
@@ -922,11 +1244,11 @@ export const Rides: React.FC = () => {
               </div>
               <div>
                 <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: 4 }}>Adresse de départ *</label>
-                <input className="input-field" required placeholder="Ex: Gare de Rennes" value={newRide.pickupAddress} onChange={(e) => setNewRide({ ...newRide, pickupAddress: e.target.value })} />
+                <input className="input-field" required placeholder="Ex: 19 Place de la Gare, 35000 Rennes" value={newRide.pickupAddress} onChange={(e) => setNewRide({ ...newRide, pickupAddress: e.target.value })} />
               </div>
               <div>
                 <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: 4 }}>Destination *</label>
-                <input className="input-field" required placeholder="Ex: Aéroport Rennes Bretagne" value={newRide.destinationAddress} onChange={(e) => setNewRide({ ...newRide, destinationAddress: e.target.value })} />
+                <input className="input-field" required placeholder="Ex: Rue de la Buhotière, 35136 Saint-Jacques-de-la-Lande" value={newRide.destinationAddress} onChange={(e) => setNewRide({ ...newRide, destinationAddress: e.target.value })} />
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
                 <div>
@@ -941,6 +1263,7 @@ export const Rides: React.FC = () => {
                     })}
                   >
                     <option value="Éco">Éco</option>
+                    <option value="Élec">Élec</option>
                     <option value="Confort">Confort</option>
                     <option value="Premium">Premium</option>
                     <option value="Van">Van</option>
@@ -973,7 +1296,14 @@ export const Rides: React.FC = () => {
                   <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: 4 }}>Assigner à un chauffeur</label>
                   <select className="input-field" value={newRide.driverId} onChange={(e) => setNewRide({ ...newRide, driverId: e.target.value })}>
                     <option value="">— Laisser en attente —</option>
-                    {approvedDrivers.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                    {approvedDrivers.map((d) => {
+                      const compatible = d.vehicleCategories.includes(newRide.vehicleType);
+                      return (
+                        <option key={d.id} value={d.id} disabled={!compatible}>
+                          {d.name} {d.vehicleCategories.length ? `(${d.vehicleCategories.join(', ')})` : '(Aucune catégorie)'}{!compatible ? ' — incompatible' : ''}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
               </div>

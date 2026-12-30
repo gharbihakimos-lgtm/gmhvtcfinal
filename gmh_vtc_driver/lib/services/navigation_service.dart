@@ -1,7 +1,40 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 class NavigationService {
+  static const String _prefKey = 'preferred_navigation_app';
+
+  /// Returns 'In-App', 'Google Maps' or 'Waze'.
+  static Future<String> getPreferredApp() async {
+    final prefs = await SharedPreferences.getInstance();
+    final value = prefs.getString(_prefKey);
+    if (value == 'Google Maps' || value == 'Waze' || value == 'In-App') {
+      return value!;
+    }
+    return 'In-App';
+  }
+
+  static Future<void> setPreferredApp(String app) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefKey, app);
+  }
+
+  /// Launches Google Maps or Waze directly if selected in settings.
+  /// Returns true if an external navigation app was launched.
+  static Future<bool> launchPreferredNavigation(double lat, double lng) async {
+    final app = await getPreferredApp();
+    if (app == 'Waze') {
+      await _launchWaze(lat, lng);
+      return true;
+    }
+    if (app == 'Google Maps') {
+      await _launchGoogleMaps(lat, lng);
+      return true;
+    }
+    return false;
+  }
+
   static Future<void> openNavigationMenu(
     BuildContext context,
     double lat,

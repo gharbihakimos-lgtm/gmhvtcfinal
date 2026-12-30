@@ -6,6 +6,7 @@ import { db } from '../firebase';
 import L from 'leaflet';
 import { Car, Moon, Sun } from 'lucide-react';
 import { getRideStatusLabel } from '../utils/rideStatus';
+import { formatAddress } from '../utils/formatAddress';
 
 const carSvg = encodeURIComponent(`
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#f59e0b" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -81,7 +82,7 @@ export const LiveMap: React.FC = () => {
   const [activeDrivers, setActiveDrivers] = useState<ActiveDriver[]>([]);
   const [activeRides, setActiveRides] = useState<ActiveRide[]>([]);
   const [now, setNow] = useState(() => Date.now());
-  const [isDarkMode, setIsDarkMode] = useState(true);
+  const [isDarkMode, setIsDarkMode] = useState(false);
   const [tileError, setTileError] = useState(false);
   const [useFallback, setUseFallback] = useState(false);
   const [dataError, setDataError] = useState(false);
@@ -154,8 +155,11 @@ export const LiveMap: React.FC = () => {
           pickup: coordinates(data.pickup?.lat ?? data.pickupLat, data.pickup?.lng ?? data.pickupLng),
           destination: coordinates(data.destination?.lat ?? data.destinationLat, data.destination?.lng ?? data.destinationLng),
           driver: coordinates(data.driverLat, data.driverLng),
-          pickupAddress: data.pickup?.address ?? data.pickupAddress,
-          destinationAddress: data.destination?.address ?? data.destinationAddress,
+          pickupAddress: formatAddress(data.pickup?.address ?? data.pickupAddress, ''),
+          destinationAddress: formatAddress(
+            data.destination?.address ?? data.dropoff?.address ?? data.destinationAddress,
+            '',
+          ),
         };
       }));
     }, () => setDataError(true));

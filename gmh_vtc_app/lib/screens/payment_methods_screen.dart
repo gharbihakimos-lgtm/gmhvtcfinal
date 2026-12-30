@@ -78,6 +78,71 @@ class _PaymentMethodsScreenState extends State<PaymentMethodsScreen> {
 
   Future<void> _selectMethod(String methodId) async {
     if (widget.cashOnly && methodId != 'Espèces') return;
+    if (methodId == 'Carte Bancaire' && !kIsWeb) {
+      final action = await showModalBottomSheet<String>(
+        context: context,
+        backgroundColor: context.surface,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        builder: (ctx) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Paiement par carte bancaire',
+                  style: TextStyle(
+                    color: context.textPrimary,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Souhaitez-vous enregistrer votre carte pour vos prochaines courses ?',
+                  style: TextStyle(color: context.textSecondary, fontSize: 13),
+                ),
+                const SizedBox(height: 16),
+                ListTile(
+                  leading: Icon(Icons.add_card, color: context.primary),
+                  title: const Text(
+                    'Saisir et enregistrer une carte',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  subtitle: const Text('Paiement plus rapide aux prochaines courses'),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: BorderSide(color: context.divider),
+                  ),
+                  onTap: () => Navigator.pop(ctx, 'save'),
+                ),
+                const SizedBox(height: 10),
+                ListTile(
+                  leading: Icon(Icons.credit_card_outlined, color: context.textSecondary),
+                  title: const Text(
+                    'Ne pas enregistrer pour l’instant',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  subtitle: const Text('Vous saisirez la carte au moment de commander'),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: BorderSide(color: context.divider),
+                  ),
+                  onTap: () => Navigator.pop(ctx, 'skip'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      if (action == null) return;
+      if (action == 'save') {
+        await _addCardStripe();
+      }
+    }
     setState(() => _selectedMethod = methodId);
     if (!widget.cashOnly && user != null) {
       await DatabaseService().saveDefaultPaymentMethod(user!.uid, methodId);
@@ -106,6 +171,19 @@ class _PaymentMethodsScreenState extends State<PaymentMethodsScreen> {
       return;
     }
     try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Veuillez vous reconnecter pour enregistrer une carte bancaire.',
+            ),
+          ),
+        );
+        return;
+      }
+      await user.getIdToken(true);
       // 1. Call Firebase function to get SetupIntent
       final HttpsCallable callable = FirebaseFunctions.instanceFor(region: 'europe-west1').httpsCallable('createSetupIntent');
       final result = await callable.call();
@@ -144,9 +222,20 @@ class _PaymentMethodsScreenState extends State<PaymentMethodsScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Erreur: ${e.error.localizedMessage}')),
         );
+      } else if (e is FirebaseFunctionsException) {
+        final msg = e.code == 'unauthenticated'
+            ? 'Votre session a expiré. Veuillez vous reconnecter pour ajouter une carte.'
+            : (e.message ?? 'Impossible d’enregistrer la carte pour le moment.');
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(msg)),
+        );
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Erreur Stripe : $e')),
+          const SnackBar(
+            content: Text(
+              'Impossible d’enregistrer la carte. Vérifiez votre connexion ou réessayez.',
+            ),
+          ),
         );
       }
     }
@@ -156,7 +245,15 @@ class _PaymentMethodsScreenState extends State<PaymentMethodsScreen> {
   Widget build(BuildContext context) {
     final visibleMethods = widget.cashOnly
         ? _methods.where((m) => m['id'] == 'Espèces').toList()
-        : _methods;
+        : _methods.where((m) {
+            if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+              return m['id'] != 'Apple Pay';
+            }
+            if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
+              return m['id'] != 'Google Pay';
+            }
+            return true;
+          }).toList();
 
     return Scaffold(
       backgroundColor: context.bg,

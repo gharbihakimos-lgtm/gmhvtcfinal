@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cloud_functions/cloud_functions.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../theme/app_theme.dart';
 import '../services/database_service.dart';
 import 'login_screen.dart';
-import 'support_screen.dart';
+import 'driver_help_screen.dart';
+import 'stripe_payout_setup_screen.dart';
+import 'driver_referral_screen.dart';
+import 'ride_preferences_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -34,6 +35,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   List<String> _banners = ['Bleu Minuit', 'Or Couchant', 'Vert Émeraude', 'Carbone'];
 
   Map<String, dynamic>? _driverData;
+  int _completedRidesCount = 0;
+  double _cancelRatePct = 0.0;
 
   @override
   void initState() {
@@ -53,42 +56,85 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _loadProfile() async {
-    if (user != null) {
-      try {
-        final doc = await FirebaseFirestore.instance.collection('drivers').doc(user!.uid).get();
-        if (doc.exists && doc.data() != null) {
-          final data = doc.data()!;
-          _driverData = data;
-          _firstNameController.text = data['firstName'] ?? '';
-          _lastNameController.text = data['lastName'] ?? '';
-          _bioController.text = data['bio'] ?? '';
-          _languagesController.text = (data['languages'] as List<dynamic>?)?.join(', ') ?? 'Français, Anglais';
-          _workingZoneController.text = (data['workingZone'] as List<dynamic>?)?.join(', ') ?? 'Rennes';
-          _seniorityController.text = data['seniority'] ?? '1 an';
-          _selectedVehicle = data['vehicle'] ?? 'Berline';
-          if (!_vehicles.contains(_selectedVehicle)) {
-            _vehicles.add(_selectedVehicle);
-          }
-          _selectedBanner = data['bannerPreset'] ?? 'Bleu Minuit';
-          if (!_banners.contains(_selectedBanner)) {
-            _banners.add(_selectedBanner);
-          }
+    if (user == null) {
+      if (mounted) setState(() => _isLoading = false);
+      return;
+    }
+    try {
+      final doc = await FirebaseFirestore.instance.collection('drivers').doc(user!.uid).get();
+      if (doc.exists && doc.data() != null) {
+        final data = doc.data()!;
+        _driverData = data;
+        _firstNameController.text = data['firstName']?.toString() ?? '';
+        _lastNameController.text = data['lastName']?.toString() ?? '';
+        _bioController.text = data['bio']?.toString() ?? '';
+        final rawLanguages = data['languages'];
+        _languagesController.text = rawLanguages is List
+            ? rawLanguages.map((e) => e.toString()).join(', ')
+            : (rawLanguages?.toString() ?? 'Français, Anglais');
+        final rawZones = data['workingZone'];
+        _workingZoneController.text = rawZones is List
+            ? rawZones.map((e) => e.toString()).join(', ')
+            : (rawZones?.toString() ?? 'Rennes');
+        _seniorityController.text = data['seniority']?.toString() ?? '1 an';
+        final rawVehicle = data['vehicle'];
+        if (rawVehicle is String && rawVehicle.trim().isNotEmpty) {
+          _selectedVehicle = rawVehicle.trim();
+        } else if (rawVehicle is Map) {
+          final label = '${rawVehicle['brand'] ?? rawVehicle['make'] ?? ''} ${rawVehicle['model'] ?? ''}'.trim();
+          _selectedVehicle = label.isNotEmpty ? label : 'Berline';
         } else {
-          // Defaults
-          _firstNameController.text = user!.email?.split('@').first.toUpperCase() ?? 'Chauffeur';
-          _lastNameController.text = 'GMH';
-          _bioController.text = 'Chauffeur professionnel passionné par le service client.';
-          _languagesController.text = 'Français, Anglais';
-          _workingZoneController.text = 'Rennes, Saint-Malo';
-          _seniorityController.text = '2 ans';
           _selectedVehicle = 'Berline';
-          _selectedBanner = 'Bleu Minuit';
         }
-        setState(() => _isLoading = false);
-      } catch (e) {
-        debugPrint('Erreur chargement profil: $e');
-        setState(() => _isLoading = false);
+        if (!_vehicles.contains(_selectedVehicle)) {
+          _vehicles.add(_selectedVehicle);
+        }
+        final rawBanner = data['bannerPreset']?.toString();
+        _selectedBanner = (rawBanner != null && rawBanner.isNotEmpty)
+            ? rawBanner
+            : 'Bleu Minuit';
+        if (!_banners.contains(_selectedBanner)) {
+          _banners.add(_selectedBanner);
+        }
+      } else {
+        // Defaults
+        _firstNameController.text = user!.email?.split('@').first.toUpperCase() ?? 'Chauffeur';
+        _lastNameController.text = 'GMH';
+        _bioController.text = 'Chauffeur professionnel passionné par le service client.';
+        _languagesController.text = 'Français, Anglais';
+        _workingZoneController.text = 'Rennes, Saint-Malo';
+        _seniorityController.text = '2 ans';
+        _selectedVehicle = 'Berline';
+        _selectedBanner = 'Bleu Minuit';
       }
+      if (mounted) setState(() => _isLoading = false);
+    } catch (e) {
+      debugPrint('Erreur chargement profil: $e');
+      if (mounted) setState(() => _isLoading = false);
+    }
+    try {
+      final ridesSnap = await FirebaseFirestore.instance
+          .collection('rides')
+          .where('driverId', isEqualTo: user!.uid)
+          .get();
+      int completed = 0;
+      int cancelledByDriver = 0;
+      for (final r in ridesSnap.docs) {
+        final rd = r.data();
+        if (rd['status'] == 'completed') completed++;
+        if (rd['status'] == 'cancelled' && rd['cancelledBy'] == 'driver') {
+          cancelledByDriver++;
+        }
+      }
+      final total = completed + cancelledByDriver;
+      if (mounted) {
+        setState(() {
+          _completedRidesCount = completed;
+          _cancelRatePct = total > 0 ? (cancelledByDriver / total) * 100 : 0.0;
+        });
+      }
+    } catch (_) {
+      // Non-blocking stats load
     }
   }
 
@@ -107,7 +153,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
       'workingZone': zones,
       'seniority': _seniorityController.text.trim(),
       'vehicle': _selectedVehicle,
-      'vehicleCategories': [_selectedVehicle],
       'bannerPreset': _selectedBanner,
     };
 
@@ -135,26 +180,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
   }
 
-  Future<void> _configureStripePayments() async {
-    setState(() => _isLoading = true);
-    try {
-      final result = await FirebaseFunctions.instanceFor(region: 'europe-west1').httpsCallable('createStripeConnectAccount').call();
-      final url = result.data['url'];
-      if (url != null && await canLaunchUrl(Uri.parse(url))) {
-        await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Erreur Stripe Connect: $e'),
-            backgroundColor: Colors.redAccent,
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _isLoading = false);
-    }
+  void _configureStripePayments() {
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const StripePayoutSetupScreen()),
+    );
   }
 
   void _deleteAccount() async {
@@ -279,7 +308,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final rating = _driverData?['rating'] ?? 4.9;
+    final rawRating = _driverData?['rating'];
+    final double rating = rawRating is num
+        ? rawRating.toDouble()
+        : (double.tryParse(rawRating?.toString() ?? '') ?? 4.9);
 
     return Scaffold(
       backgroundColor: context.bg,
@@ -313,6 +345,70 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 children: [
                   // PREMIUM BANNER WITH RATING AND PHOTO
                   _buildPremiumBanner(rating),
+                  const SizedBox(height: 16),
+
+                  // PERFORMANCE & BADGES CARD (Uber-style)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    child: Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: context.surface,
+                        borderRadius: BorderRadius.circular(AppTheme.radiusLg),
+                        border: Border.all(color: context.divider.withAlpha(40)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'PERFORMANCES & BADGES',
+                            style: TextStyle(
+                              color: context.textSecondary,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 1.2,
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceAround,
+                            children: [
+                              _buildStatItem(
+                                '${rating.toStringAsFixed(2)} ★',
+                                'Note',
+                                Colors.amber,
+                              ),
+                              _buildStatItem(
+                                '$_completedRidesCount',
+                                'Courses',
+                                context.primary,
+                              ),
+                              _buildStatItem(
+                                '${_cancelRatePct.toStringAsFixed(0)} %',
+                                'Annulation',
+                                _cancelRatePct <= 5 ? Colors.green : Colors.orange,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              if (_completedRidesCount >= 1)
+                                _buildBadgeChip('Premier trajet', Icons.flag, Colors.green),
+                              if (_completedRidesCount >= 50)
+                                _buildBadgeChip('50+ courses', Icons.emoji_events, Colors.amber),
+                              if (rating >= 4.8)
+                                _buildBadgeChip('Top Note', Icons.verified, Colors.blueAccent),
+                              if (_cancelRatePct <= 5)
+                                _buildBadgeChip('Fiable', Icons.shield, Colors.teal),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                   const SizedBox(height: 20),
 
                   // EDIT FORM
@@ -406,6 +502,52 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ),
                         const SizedBox(height: 32),
 
+                        // QUICK ACTIONS: PREFERENCES & REFERRAL
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: () {
+                                  final cats = (_driverData?['vehicleCategories']
+                                              as List<dynamic>?)
+                                          ?.map((e) => e.toString())
+                                          .toList() ??
+                                      ['Éco'];
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => RidePreferencesScreen(
+                                        allowedCategories: cats,
+                                      ),
+                                    ),
+                                  );
+                                },
+                                icon: Icon(Icons.tune_rounded,
+                                    color: context.primary, size: 18),
+                                label: const Text('Préférences'),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) =>
+                                          const DriverReferralScreen(),
+                                    ),
+                                  );
+                                },
+                                icon: const Icon(Icons.card_giftcard_rounded,
+                                    color: Colors.amber, size: 18),
+                                label: const Text('Parrainage'),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+
                         // STRIPE CONNECT BUTTON
                         SizedBox(
                           width: double.infinity,
@@ -431,11 +573,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             onPressed: () {
                               Navigator.push(
                                 context,
-                                MaterialPageRoute(builder: (_) => const SupportScreen()),
+                                MaterialPageRoute(builder: (_) => const DriverHelpScreen()),
                               );
                             },
-                            icon: Icon(Icons.support_agent, color: context.textPrimary),
-                            label: Text('Support & Réclamations', style: TextStyle(color: context.textPrimary, fontWeight: FontWeight.bold)),
+                            icon: Icon(Icons.help_outline_rounded, color: context.textPrimary),
+                            label: Text('Aide et assistance', style: TextStyle(color: context.textPrimary, fontWeight: FontWeight.bold)),
                             style: OutlinedButton.styleFrom(
                               side: BorderSide(color: context.divider),
                               padding: const EdgeInsets.symmetric(vertical: 14),
@@ -592,6 +734,56 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ],
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatItem(String value, String label, Color color) {
+    return Column(
+      children: [
+        Text(
+          value,
+          style: TextStyle(
+            color: color,
+            fontSize: 20,
+            fontWeight: FontWeight.w900,
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          label,
+          style: TextStyle(
+            color: context.textSecondary,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildBadgeChip(String label, IconData icon, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withAlpha(30),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: color.withAlpha(110)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
+            ),
           ),
         ],
       ),

@@ -1,3 +1,4 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'legal_screen.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -18,6 +19,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _notifReminders = true;
   bool _notifOffers = false;
   bool _notifInvoices = true;
+  bool _requirePinCode = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPinPreference();
+  }
+
+  Future<void> _loadPinPreference() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+    try {
+      final doc = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(uid)
+          .get();
+      if (mounted) {
+        setState(() => _requirePinCode = doc.data()?['requirePinCode'] == true);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _togglePinSetting(bool value) async {
+    setState(() => _requirePinCode = value);
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+    try {
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(uid)
+          .set({'requirePinCode': value}, SetOptions(merge: true));
+    } catch (e) {
+      debugPrint('Erreur mise à jour code PIN: $e');
+    }
+  }
 
   void _showEmergencyContactsDialog() {
     final uid = FirebaseAuth.instance.currentUser?.uid;
@@ -400,35 +436,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _buildSectionHeader('Apparence'),
             _buildSettingsCard(
               children: [
-                ValueListenableBuilder<ThemeMode>(
-                  valueListenable: themeNotifier,
-                  builder: (context, currentMode, _) {
-                    final isDark = currentMode == ThemeMode.dark;
-                    return ListTile(
-                      leading: Icon(
-                        isDark ? Icons.dark_mode : Icons.light_mode,
-                        color:
-                            isDark ? Colors.purpleAccent : Colors.orangeAccent,
-                      ),
-                      title: Text(
-                        'Mode Sombre',
-                        style: TextStyle(
-                            color: context.textPrimary,
-                            fontWeight: FontWeight.bold),
-                      ),
-                      subtitle: Text(
-                        isDark ? 'Activé' : 'Désactivé',
-                        style: TextStyle(
-                            color: context.textSecondary, fontSize: 12),
-                      ),
-                      trailing: Switch.adaptive(
-                        value: isDark,
-                        activeThumbColor: context.primary,
-                        onChanged: (val) {
-                          themeNotifier.value =
-                              val ? ThemeMode.dark : ThemeMode.light;
-                        },
-                      ),
+                ValueListenableBuilder<String>(
+                  valueListenable: themePreferenceNotifier,
+                  builder: (context, pref, _) {
+                    final options = [
+                      ('light', 'Clair', 'Toujours clair', Icons.light_mode, Colors.orangeAccent),
+                      ('dark', 'Sombre', 'Toujours sombre', Icons.dark_mode, Colors.purpleAccent),
+                      ('auto', 'Auto (jour / nuit)', 'Clair 7h–20h · Sombre 20h–7h', Icons.brightness_auto, Colors.teal),
+                    ];
+                    return Column(
+                      children: options.map((opt) {
+                        final isSelected = pref == opt.$1;
+                        return RadioListTile<String>(
+                          activeColor: context.primary,
+                          secondary: Icon(opt.$4, color: opt.$5),
+                          title: Text(
+                            opt.$2,
+                            style: TextStyle(
+                              color: context.textPrimary,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                            ),
+                          ),
+                          subtitle: Text(
+                            opt.$3,
+                            style: TextStyle(
+                              color: context.textSecondary,
+                              fontSize: 11,
+                            ),
+                          ),
+                          value: opt.$1,
+                          groupValue: pref,
+                          onChanged: (val) {
+                            if (val != null) {
+                              applyThemePreference(val);
+                            }
+                          },
+                          selected: isSelected,
+                        );
+                      }).toList(),
                     );
                   },
                 ),
@@ -484,6 +530,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       MaterialPageRoute(builder: (_) => const ProfileScreen()),
                     );
                   },
+                ),
+                Divider(color: context.divider.withAlpha(30), height: 1),
+                CheckboxListTile(
+                  secondary: Icon(Icons.pin_outlined, color: context.primary),
+                  title: Text(
+                    'Vérification par code PIN',
+                    style: TextStyle(
+                      color: context.textPrimary,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'Afficher et demander un code à 4 chiffres au chauffeur avant le départ',
+                    style: TextStyle(
+                      color: context.textSecondary,
+                      fontSize: 12,
+                    ),
+                  ),
+                  activeColor: context.primary,
+                  value: _requirePinCode,
+                  onChanged: (val) => _togglePinSetting(val ?? false),
                 ),
                 Divider(color: context.divider.withAlpha(30), height: 1),
                 _buildActionTile(

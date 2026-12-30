@@ -1,18 +1,22 @@
 import { useState, useEffect } from 'react';
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, collectionGroup, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../firebase';
 
 export interface NotificationBadges {
   supportOpen: number;
   pendingDrivers: number;
+  pendingVehicles: number;
   ridesAttention: number;
+  cashCommissionsDue: number;
 }
 
 export function useNotificationBadges(): NotificationBadges {
   const [badges, setBadges] = useState<NotificationBadges>({
     supportOpen: 0,
     pendingDrivers: 0,
+    pendingVehicles: 0,
     ridesAttention: 0,
+    cashCommissionsDue: 0,
   });
 
   useEffect(() => {
@@ -67,18 +71,30 @@ export function useNotificationBadges(): NotificationBadges {
     const ridesScheduledQ = query(collection(db, 'rides'), where('status', '==', 'scheduled'));
     const ridesReviewQ = query(
       collection(db, 'rides'),
-      where('paymentSettlement.status', 'in', ['review', 'retry_needed', 'cash_commission_due'])
+      where('paymentSettlement.status', 'in', ['review', 'retry_needed'])
+    );
+    const cashDueQ = query(
+      collection(db, 'rides'),
+      where('paymentSettlement.status', '==', 'cash_commission_due')
     );
     let unassignedScheduled = 0;
     let settlementIssues = 0;
+    let cashDueCount = 0;
     const updateRidesAttention = () => {
-      setBadges((prev) => ({ ...prev, ridesAttention: unassignedScheduled + settlementIssues }));
+      setBadges((prev) => ({
+        ...prev,
+        ridesAttention: unassignedScheduled + settlementIssues,
+        cashCommissionsDue: cashDueCount,
+      }));
     };
 
     const unsubScheduled = onSnapshot(
       ridesScheduledQ,
       (snap) => {
-        unassignedScheduled = snap.docs.filter((d) => !d.data().acceptedByDriverId).length;
+        unassignedScheduled = snap.docs.filter((d) => {
+          const data = d.data();
+          return !data.acceptedByDriverId && data.adminNotificationDismissed !== true;
+        }).length;
         updateRidesAttention();
       },
       () => {
@@ -90,12 +106,42 @@ export function useNotificationBadges(): NotificationBadges {
     const unsubReview = onSnapshot(
       ridesReviewQ,
       (snap) => {
-        settlementIssues = snap.size;
+        settlementIssues = snap.docs.filter((d) => {
+          const data = d.data();
+          return (
+            data.status !== 'cancelled' &&
+            data.vehicleType !== 'Bonus Quête' &&
+            data.adminNotificationDismissed !== true
+          );
+        }).length;
         updateRidesAttention();
       },
       () => {
         settlementIssues = 0;
         updateRidesAttention();
+      }
+    );
+
+    const unsubCashDue = onSnapshot(
+      cashDueQ,
+      (snap) => {
+        cashDueCount = snap.docs.filter((d) => d.data().status === 'completed').length;
+        updateRidesAttention();
+      },
+      () => {
+        cashDueCount = 0;
+        updateRidesAttention();
+      }
+    );
+
+    const vehiclesPendingQ = query(collectionGroup(db, 'vehicles'), where('status', '==', 'pending'));
+    const unsubVehicles = onSnapshot(
+      vehiclesPendingQ,
+      (snap) => {
+        setBadges((prev) => ({ ...prev, pendingVehicles: snap.size }));
+      },
+      () => {
+        setBadges((prev) => ({ ...prev, pendingVehicles: 0 }));
       }
     );
 
@@ -105,6 +151,8 @@ export function useNotificationBadges(): NotificationBadges {
       driversUnsub();
       unsubScheduled();
       unsubReview();
+      unsubCashDue();
+      unsubVehicles();
     };
   }, []);
 

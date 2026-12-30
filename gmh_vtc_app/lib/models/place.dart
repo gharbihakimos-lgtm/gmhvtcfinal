@@ -1,3 +1,5 @@
+import '../utils/address_utils.dart';
+
 class Place {
   final String displayName;
   final String address;
@@ -12,22 +14,24 @@ class Place {
   });
 
   factory Place.fromNominatim(Map<String, dynamic> json) {
+    final addr = json['address'] is Map
+        ? Map<String, dynamic>.from(json['address'] as Map)
+        : null;
+    final formatted = AddressUtils.formatNominatimComponents(
+      addr,
+      fallbackName: json['name'] as String?,
+      displayName: json['display_name'] as String?,
+    );
     return Place(
-      displayName: json['display_name'] ?? '',
-      address: json['display_name'] ?? '',
+      displayName: formatted,
+      address: formatted,
       lat: double.parse(json['lat'].toString()),
       lng: double.parse(json['lon'].toString()),
     );
   }
 
-  /// Returns a shortened version: "Street, City" instead of the full address.
-  String get shortName {
-    final parts = displayName.split(',');
-    if (parts.length >= 2) {
-      return '${parts[0].trim()}, ${parts[1].trim()}';
-    }
-    return displayName;
-  }
+  /// Returns the normalized address: "numéro type et nom de rue, code postal ville".
+  String get shortName => AddressUtils.formatAddress(displayName);
 
   @override
   String toString() => shortName;

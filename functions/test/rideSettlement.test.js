@@ -30,3 +30,23 @@ test('espèces et paiements à vérifier', () => {
   assert.equal(planSettlement(ride, [{ ...payment, amount: 3000 }]).reason, 'overpayment');
   assert.equal(planSettlement({ ...ride, driverPayout: 21 }, [payment]).reason, 'invalid_amounts');
 });
+
+test('code promo financé par GMH : chauffeur payé sur base avant promo', () => {
+  // Base 25 €, promo -5 € => client paie 20 €, commission 15% sur 25 € = 3.75 €, net chauffeur = 21.25 €
+  const promoRide = {
+    finalPrice: 20, gmhPromoSubsidy: 5, commissionAmount: 3.75, driverPayout: 21.25,
+    paymentMethod: 'Carte', paymentIntentId: 'pi_promo',
+  };
+  const clientPayment = { status: 'succeeded', currency: 'eur', charge: 'ch_p', amount: 2000 };
+  const plan = planSettlement(promoRide, [clientPayment]);
+  assert.equal(plan.status, 'ready');
+  assert.equal(plan.payout, 2125);
+  assert.deepEqual(plan.transfers, [{ charge: 'ch_p', amount: 2000 }]);
+  assert.equal(plan.subsidyTransfer, 125);
+
+  // Même promo en espèces : GMH réduit la commission due (et constate le crédit si promo > commission)
+  const cashPlan = planSettlement({ ...promoRide, paymentMethod: 'Espèces' }, []);
+  assert.equal(cashPlan.status, 'cash_promo_subsidy_due');
+  assert.equal(cashPlan.commission, 0);
+  assert.equal(cashPlan.driverSubsidyCredit, 125);
+});

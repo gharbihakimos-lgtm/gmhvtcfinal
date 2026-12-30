@@ -19,6 +19,7 @@ const VEHICLE_COLORS: Record<string, string> = {
   'Confort': '#3b82f6',
   'Premium': '#8b5cf6',
   'Van': '#f59e0b',
+  'Élec': '#10b981',
   'Groupe': '#ef4444',
   'Inconnu': '#6b7280',
 };

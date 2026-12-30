@@ -13,11 +13,13 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter_stripe/flutter_stripe.dart';
 import '../theme/app_theme.dart';
+import '../main.dart';
 import '../models/place.dart';
 import '../models/route_info.dart';
 import '../services/database_service.dart';
 import '../services/routing_service.dart';
 import '../services/pricing_service.dart';
+import '../utils/address_utils.dart';
 import '../services/geocoding_service.dart';
 import 'package:haptic_feedback/haptic_feedback.dart';
 import 'package:geolocator/geolocator.dart';
@@ -26,6 +28,7 @@ import '../widgets/premium_card.dart';
 import '../widgets/map_layers.dart';
 import '../widgets/active_ride_bottom_sheet.dart' as bottom_sheet;
 import '../widgets/rating_dialog.dart';
+import '../widgets/safety_check_sheet.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'ride_chat_screen.dart';
 import '../widgets/notification_overlay.dart';
@@ -62,7 +65,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final MapController _mapController = MapController();
   bool _mapReady = false;
-  bool _isMapDark = false;
   User? get user => FirebaseAuth.instance.currentUser;
 
   Place? _pickup;
@@ -76,6 +78,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   Map<String, dynamic>? _currentRideData;
 
   int _groupPassengers = 7;
+  String? _resolvedClientName;
   String? _currentGroupId;
   List<Map<String, dynamic>> _activeRides = [];
   final PageController _carouselController =
@@ -93,8 +96,48 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             const Duration(seconds: 90);
   }
 
+  Future<bool> _getClientRequirePin() async {
+    if (user == null) return false;
+    try {
+      final doc = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(user!.uid)
+          .get();
+      return doc.data()?['requirePinCode'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<String?> _getClientDisplayName() async {
+    final authName = (user?.displayName ?? '').trim();
+    if (authName.isNotEmpty) return authName;
+    if ((_resolvedClientName ?? '').isNotEmpty) return _resolvedClientName;
+    if (user == null) return null;
+    try {
+      final doc = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(user!.uid)
+          .get();
+      final data = doc.data();
+      if (data != null) {
+        final full =
+            '${data['firstName'] ?? ''} ${data['lastName'] ?? ''}'.trim();
+        if (full.isNotEmpty) {
+          _resolvedClientName = full;
+          return full;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   double? _driverLat;
   double? _driverLng;
+  List<LatLng> _driverApproachPoints = [];
+  DateTime? _lastApproachRouteFetch;
+  LatLng? _lastApproachDriverPos;
+  bool _fetchingApproachRoute = false;
   StreamSubscription<DocumentSnapshot>? _rideStatusSub;
   final Map<String, StreamSubscription> _groupMessageSubs = {};
   final Set<String> _unreadRideIds = {};
@@ -113,6 +156,9 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   LatLng? _newDriverPos;
 
   final Set<String> _ratingShownRides = {};
+  final Set<String> _safetyPromptedRides = {};
+  int _unpaidDebtCents = 0;
+  StreamSubscription<DocumentSnapshot>? _userDocSub;
 
   String _paymentMethod = 'Carte bancaire';
   String? _previousNonGroupPaymentMethod;
@@ -128,7 +174,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       'Gare',
       Icons.train_rounded,
       Place(
-          displayName: 'Gare de Rennes',
+          displayName: 'Place de la Gare, 35000 Rennes',
           address: 'Place de la Gare, 35000 Rennes',
           lat: 48.1033846,
           lng: -1.6724291)
@@ -137,7 +183,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       'Centre-ville',
       Icons.location_city_rounded,
       Place(
-          displayName: 'Centre-ville de Rennes',
+          displayName: 'Place de la Mairie, 35000 Rennes',
           address: 'Place de la Mairie, 35000 Rennes',
           lat: 48.1113630,
           lng: -1.6794252)
@@ -146,8 +192,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       'Aéroport',
       Icons.flight_rounded,
       Place(
-          displayName: 'Aéroport Rennes Bretagne',
-          address: 'Rue de la Buhotière, Saint-Jacques-de-la-Lande',
+          displayName: 'Rue de la Buhotière, 35136 Saint-Jacques-de-la-Lande',
+          address: 'Rue de la Buhotière, 35136 Saint-Jacques-de-la-Lande',
           lat: 48.0689094,
           lng: -1.7301868)
     ),
@@ -155,8 +201,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       'Parc Expo',
       Icons.event_rounded,
       Place(
-          displayName: 'Parc Expo Rennes',
-          address: 'Rue Jules Vallès, Saint-Jacques-de-la-Lande',
+          displayName: 'Rue Jules Vallès, 35136 Saint-Jacques-de-la-Lande',
+          address: 'Rue Jules Vallès, 35136 Saint-Jacques-de-la-Lande',
           lat: 48.0603630,
           lng: -1.7311410)
     ),
@@ -194,6 +240,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       PushNotificationService().setForegroundHandler((message) {
         final notification = message.notification;
         if (!mounted || notification == null) return;
+        HapticFeedback.mediumImpact();
+        SystemSound.play(SystemSoundType.alert);
         NotificationOverlay.show(
           context,
           title: notification.title ?? 'GMH VTC',
@@ -204,6 +252,17 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         );
       });
       PushNotificationService().saveFCMToken();
+      _userDocSub = FirebaseFirestore.instance
+          .collection('users')
+          .doc(user!.uid)
+          .snapshots()
+          .listen((snap) {
+        if (!mounted) return;
+        final debt = ((snap.data()?['unpaidDebtCents'] as num?) ?? 0).toInt();
+        if (debt != _unpaidDebtCents) {
+          setState(() => _unpaidDebtCents = debt);
+        }
+      });
     }
 
     PricingService.startListening();
@@ -211,17 +270,117 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
     _loadDefaultPayment();
     _loadFavorites();
-    if (kIsWeb) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (kIsWeb) {
         _handleWebCheckoutReturn();
-      });
-    }
+      }
+      _checkPendingSafetyCheck();
+    });
   }
 
   static const String _webCheckoutDraftKey = 'pending_web_checkout_ride_v1';
+  static const String _webDestChangeDraftKey = 'pending_web_dest_change_v1';
+
+  Future<void> _checkPendingSafetyCheck() async {
+    if (user == null || !mounted) return;
+    try {
+      final snap = await FirebaseFirestore.instance
+          .collection('rides')
+          .where('clientId', isEqualTo: user!.uid)
+          .where('status', isEqualTo: 'completed')
+          .where('paymentReviewStatus', isEqualTo: 'pending_admin_review')
+          .limit(5)
+          .get();
+      if (!mounted || snap.docs.isEmpty) return;
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        if (data['safetyCheckClientResponse'] != null) continue;
+        if (_safetyPromptedRides.contains(doc.id)) continue;
+        _safetyPromptedRides.add(doc.id);
+        await SafetyCheckSheet.show(
+          context,
+          rideId: doc.id,
+          role: 'client',
+          reason: data['safetyCheckReason'] as String?,
+          dropoffDistanceMeters:
+              (data['dropoffDistanceMeters'] as num?)?.toInt(),
+          onDone: () {},
+        );
+        break;
+      }
+    } catch (e) {
+      debugPrint('checkPendingSafetyCheck failed: $e');
+    }
+  }
 
   Future<void> _handleWebCheckoutReturn() async {
     final params = Uri.base.queryParameters;
+    final destCheckout = params['dest_checkout'];
+    if (destCheckout != null) {
+      final prefs = await SharedPreferences.getInstance();
+      if (destCheckout == 'cancel') {
+        await prefs.remove(_webDestChangeDraftKey);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Supplément annulé. La destination initiale est conservée.'),
+              backgroundColor: Colors.orange,
+            ),
+          );
+        }
+        return;
+      }
+      if (destCheckout == 'success') {
+        final sessionId = params['session_id'];
+        final raw = prefs.getString(_webDestChangeDraftKey);
+        await prefs.remove(_webDestChangeDraftKey);
+        if (sessionId != null && sessionId.isNotEmpty && raw != null && user != null) {
+          try {
+            final draft = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+            final rideId = draft['rideId'] as String;
+            final dest = Map<String, dynamic>.from(draft['destination'] as Map);
+            final res = await FirebaseFunctions.instanceFor(region: 'europe-west1')
+                .httpsCallable('confirmRideDestinationChange')
+                .call({
+              'rideId': rideId,
+              'destination': dest,
+              'checkoutSessionId': sessionId,
+            });
+            final data = Map<String, dynamic>.from(res.data as Map);
+            final newPrice = (data['newPrice'] as num?)?.toDouble() ?? 0.0;
+            if (mounted) {
+              _currentRideId = rideId;
+              _destination = Place(
+                displayName: dest['address']?.toString() ?? '',
+                address: dest['address']?.toString() ?? '',
+                lat: (dest['lat'] as num).toDouble(),
+                lng: (dest['lng'] as num).toDouble(),
+              );
+              _listenToRideStatus(rideId);
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Destination mise à jour — nouveau tarif : ${newPrice.toStringAsFixed(2)} €',
+                  ),
+                  backgroundColor: const Color(0xFF10B981),
+                ),
+              );
+            }
+          } catch (e) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('Erreur lors de la validation du supplément : $e'),
+                  backgroundColor: Colors.redAccent,
+                ),
+              );
+            }
+          }
+        }
+        return;
+      }
+    }
+
     final checkoutStatus = params['checkout'];
     if (checkoutStatus == null) return;
 
@@ -283,9 +442,58 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       final paymentIntentId = data['paymentIntentId'] as String;
       final draft = Map<String, dynamic>.from(jsonDecode(draftRaw) as Map);
       final otpCode = (1000 + math.Random().nextInt(9000)).toString();
+      final requirePinCode = await _getClientRequirePin();
+      final resolvedClientName = await _getClientDisplayName();
+
+      // Compute eligible online drivers sorted by proximity right after Stripe redirect.
+      final pLat = (draft['pickupLat'] as num?)?.toDouble() ?? 0.0;
+      final pLng = (draft['pickupLng'] as num?)?.toDouble() ?? 0.0;
+      final vType = (draft['vehicleType'] ?? '').toString();
+      List<String> vProposedDrivers = [];
+      try {
+        final driverSnap = await FirebaseFirestore.instance
+            .collection('driver_locations')
+            .get();
+        final freshDrivers = driverSnap.docs
+            .map((d) => {...d.data(), 'driverId': d.data()['driverId'] ?? d.id})
+            .where((driver) {
+              if (!_isRecentDriver(driver)) return false;
+              final categories = List<String>.from(
+                driver['vehicleCategories'] ?? const <String>[],
+              );
+              return categories.contains(vType);
+            })
+            .toList();
+      final distanceCalc = const Distance();
+      final rand = math.Random();
+      final scoredDrivers = freshDrivers.map((d) {
+        final dLat = (d['latitude'] as num?)?.toDouble() ?? 0;
+        final dLng = (d['longitude'] as num?)?.toDouble() ?? 0;
+        final km = distanceCalc.as(
+          LengthUnit.Meter,
+          LatLng(pLat, pLng),
+          LatLng(dLat, dLng),
+        ) / 1000.0;
+        // Bucket drivers within ~500m of each other for fair dispatch.
+        final bucket = (km / 0.5).floor();
+        return (id: d['driverId'] as String?, bucket: bucket, tie: rand.nextDouble());
+      }).where((e) => e.id != null && e.id!.isNotEmpty).toList();
+      scoredDrivers.sort((a, b) {
+        final cmp = a.bucket.compareTo(b.bucket);
+        return cmp != 0 ? cmp : a.tie.compareTo(b.tie);
+      });
+      vProposedDrivers = scoredDrivers.map((e) => e.id!).toList();
+      } catch (e) {
+        debugPrint('Web checkout driver lookup failed: $e');
+      }
+      final vTargetDriverId =
+          vProposedDrivers.isNotEmpty ? vProposedDrivers.first : null;
+
       final rideData = {
         'userId': user!.uid,
         'clientId': user!.uid,
+        if (resolvedClientName != null && resolvedClientName.isNotEmpty)
+          'clientName': resolvedClientName,
         'status': 'pending',
         'pickupAddress': draft['pickupAddress'],
         'pickupLat': draft['pickupLat'],
@@ -307,12 +515,13 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         'paymentMethod': draft['paymentMethod'] ?? 'Carte bancaire',
         'paymentIntentId': paymentIntentId,
         'checkoutSessionId': sessionId,
-        'targetDriverId': null,
-        'proposedDrivers': <String>[],
+        'targetDriverId': vTargetDriverId,
+        'proposedDrivers': vProposedDrivers,
         'declinedDrivers': <String>[],
         'createdAt': FieldValue.serverTimestamp(),
         'activatedAt': FieldValue.serverTimestamp(),
         'otpCode': otpCode,
+        'requirePinCode': requirePinCode,
       };
 
       final docRef =
@@ -322,7 +531,12 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         try {
           await PromoService().usePromoCode(promoId);
         } catch (_) {
-          await docRef.update({'status': 'cancelled', 'cancelledBy': 'system'});
+          await docRef.update({
+            'status': 'cancelled',
+            'cancelledBy': 'client',
+            'cancelReason': 'Code promo invalide ou expiré',
+            'cancelledAt': FieldValue.serverTimestamp(),
+          });
           throw StateError(
               'Ce code promo a déjà été utilisé ou vient d’expirer.');
         }
@@ -333,6 +547,9 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         _currentPaymentIntentId = paymentIntentId;
         setState(() => _rideState = RideState.searching);
         _listenToRideStatus(docRef.id);
+        if (vProposedDrivers.isNotEmpty) {
+          _dispatchLoop(docRef.id, vProposedDrivers);
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content:
@@ -381,48 +598,85 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     }
   }
 
-  Future<void> _getCurrentLocation() async {
+  Future<void> _getCurrentLocation({bool showFeedback = false}) async {
+    void notify(String msg) {
+      if (!showFeedback || !mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    }
+
     try {
-      bool serviceEnabled;
-      LocationPermission permission;
-
-      serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled) return;
-
-      permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-        if (permission == LocationPermission.denied) return;
+      if (!kIsWeb) {
+        final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+        if (!serviceEnabled) {
+          notify('Activez la localisation sur votre appareil.');
+          return;
+        }
       }
 
-      if (permission == LocationPermission.deniedForever) return;
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+        if (permission == LocationPermission.denied) {
+          notify(
+            'Localisation refusée. Autorisez-la dans votre navigateur ou choisissez une adresse de départ.',
+          );
+          return;
+        }
+      }
 
-      Position position = await Geolocator.getCurrentPosition(
-        locationSettings:
-            const LocationSettings(accuracy: LocationAccuracy.high),
-      );
+      if (permission == LocationPermission.deniedForever) {
+        notify(
+          'Localisation bloquée dans les réglages du navigateur. Choisissez votre départ manuellement.',
+        );
+        return;
+      }
+
+      Position position;
+      try {
+        position = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            timeLimit: Duration(seconds: 6),
+          ),
+        );
+      } catch (_) {
+        // Fallback for desktop browsers without hardware GPS.
+        position = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.low,
+            timeLimit: Duration(seconds: 12),
+          ),
+        );
+      }
 
       double lat = position.latitude;
       double lng = position.longitude;
-      final addressName = "Position actuelle";
-            setState(() {
-              _pickup = Place(
-                  displayName: addressName,
-                  address: addressName,
-                  lat: lat,
-                  lng: lng);
-            });
-            if (_mapReady) _mapController.move(LatLng(lat, lng), 15.0);
-            final reverseGeocoded = await GeocodingService.reverseGeocode(lat, lng);
-            if (mounted && reverseGeocoded != null) {
-              setState(() => _pickup = Place(
-                  displayName: reverseGeocoded,
-                  address: reverseGeocoded,
-                  lat: lat,
-                  lng: lng));
-            }
+      const addressName = 'Position actuelle';
+      if (!mounted) return;
+      setState(() {
+        _pickup = Place(
+            displayName: addressName,
+            address: addressName,
+            lat: lat,
+            lng: lng);
+      });
+      if (_mapReady) _mapController.move(LatLng(lat, lng), 15.0);
+      if (_destination != null && _rideState == RideState.initial) {
+        await _calculateRoute();
+      }
+      final reverseGeocoded = await GeocodingService.reverseGeocode(lat, lng);
+      if (mounted && reverseGeocoded != null) {
+        setState(() => _pickup = Place(
+            displayName: reverseGeocoded,
+            address: reverseGeocoded,
+            lat: lat,
+            lng: lng));
+      }
     } catch (error) {
       debugPrint('Position actuelle indisponible : $error');
+      notify(
+        'Position GPS introuvable sur cet appareil. Choisissez votre adresse de départ manuellement.',
+      );
     }
   }
 
@@ -477,6 +731,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     _pulseController.dispose();
     _driverMoveController?.dispose();
     _rideStatusSub?.cancel();
+    _userDocSub?.cancel();
     _groupStatusSub?.cancel();
     _messagesSub?.cancel();
     _driversSub?.cancel();
@@ -737,28 +992,31 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     final pLng = _pickup!.lng;
 
     List<String> getDriversForVehicle(String vType) {
-      final sorted = _availableDrivers.where((driver) {
+      final eligible = _availableDrivers.where((driver) {
         if (!_isRecentDriver(driver)) return false;
         final categories =
             List<String>.from(driver['vehicleCategories'] ?? const <String>[]);
         return categories.contains(vType);
       }).toList();
-      sorted.sort((a, b) {
-        final aLat = (a['latitude'] as num?)?.toDouble() ?? 0;
-        final aLng = (a['longitude'] as num?)?.toDouble() ?? 0;
-        final bLat = (b['latitude'] as num?)?.toDouble() ?? 0;
-        final bLng = (b['longitude'] as num?)?.toDouble() ?? 0;
-        final distA =
-            (aLat - pLat) * (aLat - pLat) + (aLng - pLng) * (aLng - pLng);
-        final distB =
-            (bLat - pLat) * (bLat - pLat) + (bLng - pLng) * (bLng - pLng);
-        return distA.compareTo(distB);
+      final distanceCalc = const Distance();
+      final rand = math.Random();
+      final scored = eligible.map((d) {
+        final dLat = (d['latitude'] as num?)?.toDouble() ?? 0;
+        final dLng = (d['longitude'] as num?)?.toDouble() ?? 0;
+        final km = distanceCalc.as(
+          LengthUnit.Meter,
+          LatLng(pLat, pLng),
+          LatLng(dLat, dLng),
+        ) / 1000.0;
+        // Group drivers into ~500m proximity buckets so nearby drivers get fair rotation.
+        final bucket = (km / 0.5).floor();
+        return (id: d['driverId'] as String?, bucket: bucket, tie: rand.nextDouble());
+      }).where((e) => e.id != null && e.id!.isNotEmpty).toList();
+      scored.sort((a, b) {
+        final cmp = a.bucket.compareTo(b.bucket);
+        return cmp != 0 ? cmp : a.tie.compareTo(b.tie);
       });
-      return sorted
-          .map((d) => d['driverId'] as String?)
-          .where((id) => id != null)
-          .cast<String>()
-          .toList();
+      return scored.map((e) => e.id!).toList();
     }
 
     try {
@@ -840,7 +1098,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           return;
         }
         try {
-          await currentUser.getIdToken();
+          await currentUser.getIdToken(true);
           if (FirebaseAuth.instance.currentUser?.uid != currentUser.uid) {
             throw StateError('La session client a changé. Reconnectez-vous.');
           }
@@ -896,9 +1154,20 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(content: Text('Paiement annulé ou échoué.')),
             );
+          } else if (e is FirebaseFunctionsException) {
+            final msg = e.code == 'unauthenticated'
+                ? 'Votre session a expiré. Veuillez vous reconnecter puis réessayer.'
+                : (e.message ?? 'Impossible de lancer le paiement par carte.');
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(msg)),
+            );
           } else {
             ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Erreur de paiement : $e')),
+              const SnackBar(
+                content: Text(
+                  'Impossible de lancer le paiement par carte. Vérifiez votre connexion ou réessayez.',
+                ),
+              ),
             );
           }
           return; // Arrêt du processus de commande
@@ -915,6 +1184,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         final groupId = FirebaseFirestore.instance.collection('rides').doc().id;
         _currentGroupId = groupId;
         final otpCode = (1000 + math.Random().nextInt(9000)).toString();
+        final requirePinCode = await _getClientRequirePin();
 
         final groupRideRefs = <DocumentReference<Map<String, dynamic>>>[];
         for (var i = 0; i < fleet.length; i++) {
@@ -926,10 +1196,13 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           final vTargetDriverId =
               vProposedDrivers.isNotEmpty ? vProposedDrivers.first : null;
 
+          final groupClientName = await _getClientDisplayName();
           final rideData = {
             'groupId': groupId,
             'userId': user!.uid,
             'clientId': user!.uid,
+            if (groupClientName != null && groupClientName.isNotEmpty)
+              'clientName': groupClientName,
             'status': 'pending',
             'pickupAddress': _pickup!.address,
             'pickupLat': _pickup!.lat,
@@ -962,6 +1235,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             'groupTotal': breakdown.length,
             'distanceKm': _quote!.distanceKm,
             'durationMins': _quote!.durationMins,
+            'surge': _quote!.surge,
             'paymentMethod': _paymentMethod,
             'targetDriverId': vTargetDriverId,
             'proposedDrivers': vProposedDrivers,
@@ -969,6 +1243,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             'activatedAt': FieldValue.serverTimestamp(),
             'createdAt': FieldValue.serverTimestamp(),
             'otpCode': otpCode,
+            'requirePinCode': requirePinCode,
           };
           final docRef = await FirebaseFirestore.instance
               .collection('rides')
@@ -984,7 +1259,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             for (final ref in groupRideRefs) {
               batch.update(ref, {
                 'status': 'cancelled',
-                'cancelledBy': 'system',
+                'cancelledBy': 'client',
+                'cancelReason': 'Code promo invalide ou expiré',
                 'cancelledAt': FieldValue.serverTimestamp(),
               });
             }
@@ -996,13 +1272,17 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         _listenToGroupStatus(groupId);
       } else {
         final otpCode = (1000 + math.Random().nextInt(9000)).toString();
+        final requirePinCode = await _getClientRequirePin();
         final vProposedDrivers = getDriversForVehicle(_selectedVehicle.name);
         final vTargetDriverId =
             vProposedDrivers.isNotEmpty ? vProposedDrivers.first : null;
 
+        final singleClientName = await _getClientDisplayName();
         final rideData = {
           'userId': user!.uid,
           'clientId': user!.uid,
+          if (singleClientName != null && singleClientName.isNotEmpty)
+            'clientName': singleClientName,
           'status': 'pending',
           'pickupAddress': _pickup!.address,
           'pickupLat': _pickup!.lat,
@@ -1029,10 +1309,12 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           'price': _quote!.price,
           'basePrice': _quote!.basePrice,
           'promoCode': _appliedPromo,
+          if (_appliedPromoId != null) 'promoId': _appliedPromoId,
           'promoDiscount': _quote!.promoDiscount,
           'quoteId': _quote!.quoteId,
           'distanceKm': _quote!.distanceKm,
           'durationMins': _quote!.durationMins,
+          'surge': _quote!.surge,
           'paymentMethod': _paymentMethod,
           'paymentIntentId': _currentPaymentIntentId,
           'targetDriverId': vTargetDriverId,
@@ -1041,6 +1323,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           'createdAt': FieldValue.serverTimestamp(),
           'activatedAt': FieldValue.serverTimestamp(),
           'otpCode': otpCode,
+          'requirePinCode': requirePinCode,
         };
 
         final docRef =
@@ -1051,8 +1334,12 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           try {
             await PromoService().usePromoCode(_appliedPromoId!);
           } catch (_) {
-            await docRef
-                .update({'status': 'cancelled', 'cancelledBy': 'system'});
+            await docRef.update({
+              'status': 'cancelled',
+              'cancelledBy': 'client',
+              'cancelReason': 'Code promo invalide ou expiré',
+              'cancelledAt': FieldValue.serverTimestamp(),
+            });
             _currentRideId = null;
             throw StateError(
                 'Ce code promo a déjà été utilisé ou vient d’expirer.');
@@ -1138,6 +1425,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             }
             final groupId = fleet.length > 1 ? rides.doc().id : null;
             final batch = FirebaseFirestore.instance.batch();
+            final scheduledClientName = await _getClientDisplayName();
             final rideRefs = <DocumentReference<Map<String, dynamic>>>[];
             for (var index = 0; index < fleet.length; index++) {
               final rideRef = rides.doc();
@@ -1149,6 +1437,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                 if (groupId != null) 'groupTotal': breakdown.length,
                 'userId': user!.uid,
                 'clientId': user!.uid,
+                if (scheduledClientName != null && scheduledClientName.isNotEmpty)
+                  'clientName': scheduledClientName,
                 'status': 'scheduled',
                 'pickupAddress': _pickup!.address,
                 'pickupLat': _pickup!.lat,
@@ -1175,6 +1465,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                 'price': part.price,
                 'basePrice': part.basePrice,
                 'promoCode': _appliedPromo,
+                if (_appliedPromoId != null) 'promoId': _appliedPromoId,
                 'promoDiscount': part.promoDiscount,
                 'quoteId': quote.quoteId,
                 'distanceKm': quote.distanceKm,
@@ -1226,74 +1517,82 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   }
 
   void _dispatchLoop(String rideId, List<String> proposedDrivers) async {
+    final rideRef = FirebaseFirestore.instance.collection('rides').doc(rideId);
     for (int i = 0; i < proposedDrivers.length; i++) {
       if (_rideState != RideState.searching) return;
 
       final targetId = proposedDrivers[i];
+      // Assign to this driver only if not already declined/assigned
+      try {
+        final currentSnap = await rideRef.get();
+        if (!currentSnap.exists) return;
+        final currentData = currentSnap.data()!;
+        if (currentData['status'] != 'pending') return;
+        final alreadyDeclined = List<String>.from(
+          currentData['declinedDrivers'] ?? const [],
+        );
+        if (alreadyDeclined.contains(targetId)) continue;
+        if (currentData['targetDriverId'] != targetId) {
+          await rideRef.update({'targetDriverId': targetId});
+        }
+      } catch (_) {
+        continue;
+      }
 
-      // Assigner à ce chauffeur
-      await FirebaseFirestore.instance.collection('rides').doc(rideId).update({
-        'targetDriverId': targetId,
+      // Attendre au maximum 16s (le chauffeur a 15s pour répondre)
+      final completer = Completer<bool>();
+      final sub = rideRef.snapshots().listen((snap) {
+        if (completer.isCompleted) return;
+        if (!snap.exists) {
+          completer.complete(true);
+          return;
+        }
+        final data = snap.data()!;
+        if (data['status'] != 'pending') {
+          completer.complete(true);
+          return;
+        }
+        final declined = List<String>.from(data['declinedDrivers'] ?? const []);
+        if (declined.contains(targetId)) {
+          completer.complete(true);
+        }
       });
 
-      // Attendre 16 secondes (le chauffeur a 15s pour répondre)
       bool responded = false;
-      for (int s = 0; s < 16; s++) {
-        await Future.delayed(const Duration(seconds: 1));
-        if (_rideState != RideState.searching) return;
-
-        final doc = await FirebaseFirestore.instance
-            .collection('rides')
-            .doc(rideId)
-            .get();
-        if (doc.exists) {
-          final data = doc.data()!;
-          if (data['status'] != 'pending') {
-            responded = true;
-            break;
-          }
-          final declined = List<String>.from(data['declinedDrivers'] ?? []);
-          if (declined.contains(targetId)) {
-            responded = true;
-            break;
-          }
-        }
+      try {
+        responded = await completer.future.timeout(
+          const Duration(seconds: 16),
+          onTimeout: () => false,
+        );
+      } finally {
+        await sub.cancel();
       }
 
       if (_rideState != RideState.searching) return;
 
       if (!responded) {
-        // Le chauffeur n'a pas répondu à temps, on le marque comme refusé
-        final doc = await FirebaseFirestore.instance
-            .collection('rides')
-            .doc(rideId)
-            .get();
-        if (doc.exists) {
-          final data = doc.data()!;
-          final declined = List<String>.from(data['declinedDrivers'] ?? []);
-          if (!declined.contains(targetId)) {
-            declined.add(targetId);
-            await FirebaseFirestore.instance
-                .collection('rides')
-                .doc(rideId)
-                .update({
-              'declinedDrivers': declined,
-            });
-          }
-        }
+        try {
+          await rideRef.update({
+            'declinedDrivers': FieldValue.arrayUnion([targetId]),
+          });
+        } catch (_) {}
       }
     }
 
     if (_rideState == RideState.searching) {
-      // Aucun chauffeur n'a accepté, on passe au RADAR
-      await FirebaseFirestore.instance.collection('rides').doc(rideId).update({
-        'targetDriverId': null,
-      });
+      // Aucun chauffeur n'a accepté : passage automatique au RADAR
+      try {
+        final snap = await rideRef.get();
+        if (snap.exists && snap.data()?['status'] == 'pending') {
+          await rideRef.update({'targetDriverId': null});
+        }
+      } catch (_) {}
     }
   }
 
   void _listenToGroupStatus(String groupId) {
     _rideStatusSub?.cancel();
+    _userDocSub?.cancel();
     _groupStatusSub?.cancel();
     _groupStatusSub = FirebaseFirestore.instance
         .collection('rides')
@@ -1442,6 +1741,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   void _listenToRideStatus(String rideId) {
     _rideStatusSub?.cancel();
+    _userDocSub?.cancel();
     _groupStatusSub?.cancel();
     _messagesSub?.cancel();
     _isFirstMessagesLoad = true;
@@ -1535,26 +1835,93 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             _rideState = RideState.in_progress;
           } else if (status == 'completed') {
             _rideState = RideState.completed;
+            final safetyRequired = data['safetyCheckRequired'] == true;
+            final safetyReason = data['safetyCheckReason'] as String?;
+            final dropoffDist =
+                (data['dropoffDistanceMeters'] as num?)?.toInt();
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (mounted && !_ratingShownRides.contains(rideId)) {
                 _ratingShownRides.add(rideId);
-                _showRatingDialog(rideId, data['driverId']);
+                if (safetyRequired) {
+                  SafetyCheckSheet.show(
+                    context,
+                    rideId: rideId,
+                    role: 'client',
+                    reason: safetyReason,
+                    dropoffDistanceMeters: dropoffDist,
+                    onDone: () {
+                      if (mounted) _showRatingDialog(rideId, data['driverId']);
+                    },
+                  );
+                } else {
+                  _showRatingDialog(rideId, data['driverId']);
+                }
               }
             });
             _cleanupRide();
           }
 
           if (data['driverLat'] != null && data['driverLng'] != null) {
-            final newPos = LatLng(data['driverLat'], data['driverLng']);
+            final newLat = (data['driverLat'] as num).toDouble();
+            final newLng = (data['driverLng'] as num).toDouble();
+            final newPos = LatLng(newLat, newLng);
             if (_driverLat != null && _driverLng != null) {
               _animateDriverMove(LatLng(_driverLat!, _driverLng!), newPos);
             }
-            _driverLat = data['driverLat'];
-            _driverLng = data['driverLng'];
+            _driverLat = newLat;
+            _driverLng = newLng;
+            if ((_rideState == RideState.accepted ||
+                    _rideState == RideState.arrived) &&
+                _pickup != null) {
+              unawaited(
+                _updateDriverApproachRoute(
+                  newPos,
+                  LatLng(_pickup!.lat, _pickup!.lng),
+                ),
+              );
+            } else if (_driverApproachPoints.isNotEmpty) {
+              _driverApproachPoints = [];
+            }
           }
         });
       }
     });
+  }
+
+  Future<void> _updateDriverApproachRoute(
+    LatLng driverPos,
+    LatLng pickupPos,
+  ) async {
+    if (_fetchingApproachRoute) return;
+    final now = DateTime.now();
+    if (_lastApproachRouteFetch != null &&
+        now.difference(_lastApproachRouteFetch!) < const Duration(seconds: 8) &&
+        _lastApproachDriverPos != null) {
+      final movedMeters = const Distance()
+          .as(LengthUnit.Meter, _lastApproachDriverPos!, driverPos);
+      if (movedMeters < 100) return;
+    }
+    _fetchingApproachRoute = true;
+    _lastApproachRouteFetch = now;
+    _lastApproachDriverPos = driverPos;
+    try {
+      final route = await RoutingService.getRoute(driverPos, pickupPos);
+      if (!mounted) return;
+      if (_rideState != RideState.accepted && _rideState != RideState.arrived) {
+        return;
+      }
+      setState(() {
+        _driverApproachPoints = (route != null && route.points.isNotEmpty)
+            ? route.points
+            : [driverPos, pickupPos];
+      });
+    } catch (_) {
+      if (mounted && _driverApproachPoints.isEmpty) {
+        setState(() => _driverApproachPoints = [driverPos, pickupPos]);
+      }
+    } finally {
+      _fetchingApproachRoute = false;
+    }
   }
 
   void _animateDriverMove(LatLng from, LatLng to) {
@@ -1568,10 +1935,299 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     );
 
     _driverMoveController!.addListener(() {
-      setState(() {}); // trigger rebuild for driver marker
+      if (mounted) setState(() {}); // trigger rebuild for driver marker
     });
 
     _driverMoveController!.forward();
+  }
+
+  Future<void> _changeActiveRideDestination(String rideId) async {
+    final result = await Navigator.push<Place>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const SearchScreen(
+          isDestination: true,
+          title: 'Nouvelle destination',
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const Center(child: CircularProgressIndicator()),
+    );
+
+    Map<String, dynamic> preview;
+    try {
+      final callable = FirebaseFunctions.instanceFor(region: 'europe-west1')
+          .httpsCallable('previewRideDestinationChange');
+      final res = await callable.call({
+        'rideId': rideId,
+        'destination': {
+          'lat': result.lat,
+          'lng': result.lng,
+          'address': result.address,
+        },
+      });
+      preview = Map<String, dynamic>.from(res.data as Map);
+    } catch (e) {
+      if (mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Impossible de recalculer le tarif : $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+      return;
+    }
+
+    if (!mounted) return;
+    Navigator.of(context, rootNavigator: true).pop();
+
+    final oldPrice = (preview['oldPrice'] as num?)?.toDouble() ?? 0.0;
+    final newPrice = (preview['newPrice'] as num?)?.toDouble() ?? 0.0;
+    final diff = newPrice - oldPrice;
+    final distKm = (preview['distanceKm'] as num?)?.toDouble() ?? 0.0;
+    final durationMins = (preview['durationMins'] as num?)?.toInt() ?? 0;
+    final extraCentsToPay = ((preview['extraCentsToPay'] as num?) ?? 0).toInt();
+    final requiresExtraPayment =
+        preview['requiresExtraPayment'] == true && extraCentsToPay >= 50;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: context.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Text(
+          'Confirmer la nouvelle destination',
+          style: TextStyle(
+            fontWeight: FontWeight.w800,
+            color: context.textPrimary,
+            fontSize: 18,
+          ),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              result.address,
+              style: TextStyle(
+                color: context.textPrimary,
+                fontWeight: FontWeight.w700,
+                fontSize: 14,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Trajet estimé : ${distKm.toStringAsFixed(1)} km • $durationMins min',
+              style: TextStyle(color: context.textSecondary, fontSize: 13),
+            ),
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: context.primary.withAlpha(20),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: context.primary.withAlpha(80)),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Ancien tarif',
+                        style: TextStyle(
+                          color: context.textSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                      Text(
+                        '${oldPrice.toStringAsFixed(2)} €',
+                        style: TextStyle(
+                          color: context.textSecondary,
+                          decoration: TextDecoration.lineThrough,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        'Nouveau tarif',
+                        style: TextStyle(
+                          color: context.textSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                      Text(
+                        '${newPrice.toStringAsFixed(2)} €',
+                        style: TextStyle(
+                          color: context.textPrimary,
+                          fontSize: 20,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      Text(
+                        '${diff >= 0 ? '+' : ''}${diff.toStringAsFixed(2)} €',
+                        style: TextStyle(
+                          color: diff > 0
+                              ? Colors.orange
+                              : const Color(0xFF10B981),
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            if (requiresExtraPayment) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.blueAccent.withAlpha(20),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.blueAccent.withAlpha(70)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.credit_card, color: Colors.blueAccent, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Supplément carte à autoriser : +${(extraCentsToPay / 100).toStringAsFixed(2)} €',
+                        style: TextStyle(
+                          color: context.textPrimary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Annuler'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: context.primary,
+              foregroundColor: context.bg,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(
+              requiresExtraPayment ? 'Autoriser et confirmer' : 'Confirmer',
+              style: const TextStyle(fontWeight: FontWeight.w800),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    final destPayload = {
+      'lat': result.lat,
+      'lng': result.lng,
+      'address': result.address,
+    };
+
+    try {
+      String? extraPaymentIntentId;
+      if (requiresExtraPayment) {
+        final createExtraCallable =
+            FirebaseFunctions.instanceFor(region: 'europe-west1')
+                .httpsCallable('createDestinationChangePayment');
+        final extraRes = await createExtraCallable.call({
+          'rideId': rideId,
+          'destination': destPayload,
+          'platform': kIsWeb ? 'web' : 'mobile',
+          if (kIsWeb) 'returnUrl': Uri.base.toString(),
+        });
+        final extraData = Map<String, dynamic>.from(extraRes.data as Map);
+        if (extraData['requiresExtraPayment'] == true) {
+          if (kIsWeb) {
+            final url = extraData['url'] as String?;
+            if (url == null || url.isEmpty) {
+              throw Exception('Lien de paiement Stripe indisponible.');
+            }
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setString(
+              _webDestChangeDraftKey,
+              jsonEncode({'rideId': rideId, 'destination': destPayload}),
+            );
+            await launchUrl(Uri.parse(url), webOnlyWindowName: '_self');
+            return;
+          } else {
+            final secret = extraData['clientSecret'] as String?;
+            final customerId = extraData['customer'] as String?;
+            final ephemeralKey = extraData['ephemeralKey'] as String?;
+            extraPaymentIntentId = extraData['paymentIntentId'] as String?;
+            if (secret == null || extraPaymentIntentId == null) {
+              throw Exception('Impossible d’initialiser le supplément carte.');
+            }
+            await Stripe.instance.initPaymentSheet(
+              paymentSheetParameters: SetupPaymentSheetParameters(
+                paymentIntentClientSecret: secret,
+                customerId: customerId,
+                customerEphemeralKeySecret: ephemeralKey,
+                merchantDisplayName: 'GMH VTC',
+              ),
+            );
+            await Stripe.instance.presentPaymentSheet();
+          }
+        }
+      }
+
+      final callable = FirebaseFunctions.instanceFor(region: 'europe-west1')
+          .httpsCallable('confirmRideDestinationChange');
+      await callable.call({
+        'rideId': rideId,
+        'destination': destPayload,
+        if (extraPaymentIntentId != null)
+          'extraPaymentIntentId': extraPaymentIntentId,
+      });
+      if (!mounted) return;
+      setState(() {
+        _destination = result;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Destination mise à jour — nouveau tarif : ${newPrice.toStringAsFixed(2)} €',
+          ),
+          backgroundColor: const Color(0xFF10B981),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Impossible de modifier la destination : $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    }
   }
 
   void _showRatingDialog(String rideId, String? driverId) {
@@ -1608,6 +2264,9 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       _routeInfo = null;
       _driverLat = null;
       _driverLng = null;
+      _driverApproachPoints = [];
+      _lastApproachRouteFetch = null;
+      _lastApproachDriverPos = null;
       _currentRideId = null;
       _currentRideData = null;
       _currentGroupId = null;
@@ -1615,6 +2274,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       _rideState = RideState.initial;
     });
     _rideStatusSub?.cancel();
+    _userDocSub?.cancel();
     _groupStatusSub?.cancel();
     _messagesSub?.cancel();
     _isFirstMessagesLoad = true;
@@ -1624,11 +2284,18 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   }
 
   void _cancelRide() async {
+    final cancelData = {
+      'status': 'cancelled',
+      'cancelledBy': 'client',
+      'cancelReason': 'Annulée par le client',
+      'cancelledAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    };
     if (_currentRideId != null) {
       await FirebaseFirestore.instance
           .collection('rides')
           .doc(_currentRideId)
-          .update({'status': 'cancelled'});
+          .update(cancelData);
     } else if (_currentGroupId != null) {
       final snap = await FirebaseFirestore.instance
           .collection('rides')
@@ -1636,17 +2303,20 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           .where('clientId', isEqualTo: FirebaseAuth.instance.currentUser!.uid)
           .get();
       for (var doc in snap.docs) {
-        await doc.reference.update({'status': 'cancelled'});
+        await doc.reference.update(cancelData);
       }
     }
     _cleanupRide();
   }
 
   void _cancelSpecificRide(String rideId) async {
-    await FirebaseFirestore.instance
-        .collection('rides')
-        .doc(rideId)
-        .update({'status': 'cancelled'});
+    await FirebaseFirestore.instance.collection('rides').doc(rideId).update({
+      'status': 'cancelled',
+      'cancelledBy': 'client',
+      'cancelReason': 'Annulée par le client',
+      'cancelledAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
     // If all are cancelled, it will trigger the group cleanup in listenToGroupStatus
   }
 
@@ -1660,92 +2330,21 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           _buildMap(),
           _buildTopBar(),
           _buildBottomSheet(),
-          // 🔴 CANCEL BUTTON (searching state) 🔴
-          if (_rideState == RideState.searching)
-            Positioned(
-              top: MediaQuery.of(context).padding.top + 12,
-              right: 16,
-              child: GestureDetector(
-                onTap: _cancelRide,
-                child: GlassContainer(
-                  borderRadius: 19,
-                  padding: EdgeInsets.zero,
-                  child: Container(
-                    width: 38,
-                    height: 38,
-                    alignment: Alignment.center,
-                    child: Icon(Icons.close,
-                        color: context.isDark ? Colors.white : Colors.black87,
-                        size: 20),
-                  ),
-                ),
-              ),
-            ),
-
-          // 🔴 SOS BUTTON (active ride state) 🔴
-          if (_rideState == RideState.accepted ||
-              _rideState == RideState.arrived ||
-              _rideState == RideState.in_progress)
-            Positioned(
-              top: MediaQuery.of(context).padding.top + 12,
-              right: 16,
-              child: FloatingActionButton.extended(
-                heroTag: 'sos_btn',
-                onPressed: () {
-                  showDialog(
-                    context: context,
-                    builder: (ctx) => AlertDialog(
-                      title: const Text('Urgence SOS',
-                          style: TextStyle(color: Colors.red)),
-                      content: const Text(
-                          'Voulez-vous vraiment appeler les services d\'urgence (112) ?\nVotre position sera partagée.'),
-                      actions: [
-                        TextButton(
-                            onPressed: () => Navigator.pop(ctx),
-                            child: const Text('Annuler')),
-                        ElevatedButton(
-                          style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.red),
-                          onPressed: () async {
-                            Navigator.pop(ctx);
-                            final uri = Uri.parse('tel:112');
-                            if (await canLaunchUrl(uri)) {
-                              await launchUrl(uri);
-                            } else if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                      content: Text(
-                                          'Impossible de lancer l\'appel.')));
-                            }
-                          },
-                          child: const Text('APPELER LE 112',
-                              style: TextStyle(color: Colors.white)),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-                backgroundColor: Colors.red,
-                icon: const Icon(Icons.shield, color: Colors.white),
-                label: const Text('SOS',
-                    style: TextStyle(
-                        color: Colors.white, fontWeight: FontWeight.bold)),
-              ),
-            ),
           // ═══ BOUTON CENTRER SUR MA POSITION ═══
-          if (_rideState == RideState.initial ||
-              _rideState == RideState.route_calculated)
+          if (_rideState == RideState.initial)
             Positioned(
-              bottom: _rideState == RideState.route_calculated ? 420 : 320,
+              bottom: 340,
               right: 16,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   GestureDetector(
                     onTap: () {
-                      setState(() {
-                        _isMapDark = !_isMapDark;
-                      });
+                      unawaited(
+                        applyThemePreference(
+                          context.isDark ? 'light' : 'dark',
+                        ),
+                      );
                     },
                     child: GlassContainer(
                       borderRadius: 23,
@@ -1755,7 +2354,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                         height: 46,
                         alignment: Alignment.center,
                         child: Icon(
-                          _isMapDark ? Icons.light_mode : Icons.dark_mode,
+                          context.isDark ? Icons.light_mode : Icons.dark_mode,
                           color: context.primary,
                           size: 22,
                         ),
@@ -1764,7 +2363,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                   ),
                   const SizedBox(height: 12),
                   GestureDetector(
-                    onTap: _getCurrentLocation,
+                    onTap: () => _getCurrentLocation(showFeedback: true),
                     child: GlassContainer(
                       borderRadius: 23,
                       padding: EdgeInsets.zero,
@@ -1805,7 +2404,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       ),
       children: [
         ...buildGmhMapLayers(
-          isDark: _isMapDark,
+          isDark: context.isDark,
           packageName: 'fr.gmhvtc.client',
         ),
         if (_routeInfo != null)
@@ -1815,6 +2414,18 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                 points: _routeInfo!.points,
                 color: context.primary,
                 strokeWidth: 4.0,
+              ),
+            ],
+          ),
+        if ((_rideState == RideState.accepted ||
+                _rideState == RideState.arrived) &&
+            _driverApproachPoints.length >= 2)
+          PolylineLayer(
+            polylines: [
+              Polyline(
+                points: _driverApproachPoints,
+                color: Colors.blueAccent,
+                strokeWidth: 5.0,
               ),
             ],
           ),
@@ -2175,8 +2786,75 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   }
 
   Widget _buildTopBar() {
+    Widget rightAction;
+    if (_rideState == RideState.searching) {
+      rightAction = GlassContainer(
+        borderRadius: 20,
+        padding: EdgeInsets.zero,
+        child: IconButton(
+          icon: Icon(Icons.close,
+              color: context.isDark ? Colors.white : Colors.black),
+          onPressed: _cancelRide,
+        ),
+      );
+    } else if (_rideState == RideState.accepted ||
+        _rideState == RideState.arrived ||
+        _rideState == RideState.in_progress) {
+      rightAction = FloatingActionButton.small(
+        heroTag: 'sos_btn',
+        backgroundColor: Colors.red,
+        onPressed: () {
+          showDialog(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('Urgence SOS',
+                  style: TextStyle(color: Colors.red)),
+              content: const Text(
+                  'Voulez-vous vraiment appeler les services d\'urgence (112) ?\nVotre position sera partagée.'),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('Annuler')),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    final uri = Uri.parse('tel:112');
+                    if (await canLaunchUrl(uri)) {
+                      await launchUrl(uri);
+                    } else if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                              content:
+                                  Text('Impossible de lancer l\'appel.')));
+                    }
+                  },
+                  child: const Text('APPELER LE 112',
+                      style: TextStyle(color: Colors.white)),
+                ),
+              ],
+            ),
+          );
+        },
+        child: const Icon(Icons.shield, color: Colors.white, size: 20),
+      );
+    } else {
+      rightAction = GlassContainer(
+        borderRadius: 20,
+        padding: EdgeInsets.zero,
+        child: IconButton(
+          icon: Icon(Icons.person,
+              color: context.isDark ? Colors.white : Colors.black),
+          onPressed: () {
+            Navigator.push(context,
+                MaterialPageRoute(builder: (_) => const ProfileScreen()));
+          },
+        ),
+      );
+    }
+
     return Positioned(
-      top: 50,
+      top: MediaQuery.of(context).padding.top + 12,
       left: 16,
       right: 16,
       child: Row(
@@ -2220,18 +2898,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             ],
           ),
 
-          GlassContainer(
-            borderRadius: 20,
-            padding: EdgeInsets.zero,
-            child: IconButton(
-              icon: Icon(Icons.person,
-                  color: context.isDark ? Colors.white : Colors.black),
-              onPressed: () {
-                Navigator.push(context,
-                    MaterialPageRoute(builder: (_) => const ProfileScreen()));
-              },
-            ),
-          ),
+          rightAction,
         ],
       ),
     );
@@ -2272,6 +2939,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                   state: rState,
                   vehicle: vehicleOpt,
                   progress: 0.5,
+                  driverIsFinishingRide:
+                      ride['driverIsFinishingRide'] == true,
                   onCancel: () => _cancelSpecificRide(ride['id']),
                   driverId: ride['driverId'],
                   driverName: ride['driverName'] ?? 'Chauffeur ${index + 1}',
@@ -2314,6 +2983,15 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           state: activeState,
           vehicle: _selectedVehicle,
           progress: 0.5,
+          driverIsFinishingRide:
+              _currentRideData?['driverIsFinishingRide'] == true,
+          destinationAddress:
+              _currentRideData?['destinationAddress']?.toString() ??
+                  _currentRideData?['destination']?['address']?.toString() ??
+                  _destination?.address,
+          onEditDestination: _currentRideId != null
+              ? () => _changeActiveRideDestination(_currentRideId!)
+              : null,
           onCancel: _cancelRide,
           driverId: _currentRideData?['driverId'],
           driverName: _currentRideData?['driverName'] ?? 'Chauffeur',
@@ -2372,6 +3050,41 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (_unpaidDebtCents > 0) ...[
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.redAccent.withAlpha(25),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.redAccent.withAlpha(110)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.warning_amber_rounded,
+                          color: Colors.redAccent,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Frais d’annulation impayés : ${(_unpaidDebtCents / 100).toStringAsFixed(2)} €',
+                            style: TextStyle(
+                              color: context.textPrimary,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 if (_rideState == RideState.initial && _destination != null) ...[
                   Text('Destination sélectionnée', style: TextStyle(
                     fontSize: 20, fontWeight: FontWeight.bold, color: context.textPrimary)),
@@ -2379,10 +3092,23 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                   Text(_destination!.displayName, style: TextStyle(color: context.textSecondary)),
                   const SizedBox(height: 12),
                   if (_pickup == null)
-                    ElevatedButton.icon(
-                      onPressed: () => _editRideAddress(isDestination: false),
-                      icon: const Icon(Icons.trip_origin),
-                      label: const Text('Choisir mon départ'),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        ElevatedButton.icon(
+                          onPressed: () =>
+                              _editRideAddress(isDestination: false),
+                          icon: const Icon(Icons.trip_origin),
+                          label: const Text('Choisir mon départ'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () =>
+                              _getCurrentLocation(showFeedback: true),
+                          icon: const Icon(Icons.my_location),
+                          label: const Text('Ma position'),
+                        ),
+                      ],
                     )
                   else ...[
                     Text('Départ : ${_pickup!.displayName}', style: TextStyle(color: context.textSecondary)),
@@ -2731,6 +3457,10 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       carModels = "Peugeot 308, Toyota Yaris ou similaire";
       maxPassengers = "4 max";
       badgeLabel = "Économique";
+    } else if (vehicle.id == 'elec') {
+      carModels = "Véhicule 100% électrique";
+      maxPassengers = "4 max";
+      badgeLabel = "100% Électrique";
     } else if (vehicle.id == 'confort') {
       carModels = "Peugeot 508 Hybrid, Tesla Model 3";
       maxPassengers = "3 max";
@@ -2984,9 +3714,11 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   void _handleShortcut(String type, String fallbackName) {
     if (_favorites.containsKey(type)) {
       final fav = _favorites[type];
+      final rawAddress = (fav['address'] ?? fav['displayName'] ?? fallbackName) as String?;
+      final formatted = AddressUtils.formatAddress(rawAddress);
       final place = Place(
-        displayName: fav['displayName'] ?? fallbackName,
-        address: fav['address'] ?? fallbackName,
+        displayName: formatted,
+        address: formatted,
         lat: double.parse(fav['lat'].toString()),
         lng: double.parse(fav['lng'].toString()),
       );

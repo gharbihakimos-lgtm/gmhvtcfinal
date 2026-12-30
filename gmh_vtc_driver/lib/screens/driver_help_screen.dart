@@ -6,6 +6,7 @@ import 'earnings_screen.dart';
 import 'reservations_screen.dart';
 import 'profile_screen.dart';
 import 'support_screen.dart';
+import 'diagnostics_screen.dart';
 
 class _HelpTopic {
   final String category;
@@ -329,6 +330,17 @@ class _DriverHelpScreenState extends State<DriverHelpScreen> {
             title: const Text('Mes demandes et messages'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => _open(const SupportScreen()),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.troubleshoot_rounded, color: context.primary),
+            title: const Text('Auto-diagnostic (GPS, réseau, push)'),
+            subtitle: Text(
+              'Vérifiez le bon fonctionnement de votre appareil.',
+              style: TextStyle(color: context.textSecondary, fontSize: 12),
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _open(const DiagnosticsScreen()),
           ),
         ],
       ),

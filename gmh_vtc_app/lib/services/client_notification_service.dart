@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../widgets/notification_overlay.dart';
 
@@ -33,6 +34,8 @@ class ClientNotificationService {
                 (isAdmin ? '' : 'Votre chauffeur vous remercie !');
 
             if (context.mounted) {
+              HapticFeedback.mediumImpact();
+              SystemSound.play(SystemSoundType.alert);
               NotificationOverlay.show(
                 context,
                 title: title,

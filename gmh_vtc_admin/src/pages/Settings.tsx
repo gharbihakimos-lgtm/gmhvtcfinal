@@ -25,10 +25,11 @@ interface CategoryPricing {
   perMinRate: string;
 }
 
-const CATEGORIES = ['Éco', 'Confort', 'Premium', 'Van', 'Groupe'] as const;
+const CATEGORIES = ['Éco', 'Élec', 'Confort', 'Premium', 'Van', 'Groupe'] as const;
 
 const defaultCategoryPricing = (): Record<(typeof CATEGORIES)[number], CategoryPricing> => ({
   Éco: { baseFare: '2.00', perKmRate: '1.50', perMinRate: '0.25' },
+  Élec: { baseFare: '2.50', perKmRate: '1.65', perMinRate: '0.30' },
   Confort: { baseFare: '3.50', perKmRate: '1.90', perMinRate: '0.35' },
   Premium: { baseFare: '6.00', perKmRate: '2.80', perMinRate: '0.50' },
   Van: { baseFare: '5.00', perKmRate: '2.20', perMinRate: '0.40' },
@@ -44,11 +45,11 @@ const labelStyle: React.CSSProperties = {
 
 export const Settings: React.FC = () => {
   const { showToast } = useToast();
-  const [clientBaseFare, setClientBaseFare] = useState('5.00');
-  const [driverBaseFare, setDriverBaseFare] = useState('5.00');
+  const [clientBaseFare, setClientBaseFare] = useState('10.60');
+  const [driverBaseFare, setDriverBaseFare] = useState('9.00');
   const [perKmRate, setPerKmRate] = useState('1.50');
-  const [commission, setCommission] = useState('20');
-  const [cancellationFee, setCancellationFee] = useState('5.00');
+  const [commission, setCommission] = useState('15');
+  const [cancellationFee, setCancellationFee] = useState('7.00');
   const [freeWaitMinutes, setFreeWaitMinutes] = useState('2');
   const [waitFeePerMinute, setWaitFeePerMinute] = useState('0.50');
   const [nightSurge, setNightSurge] = useState('1.20');

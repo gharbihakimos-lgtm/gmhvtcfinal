@@ -28,7 +28,7 @@ service firebase.storage {
         && request.auth.uid == driverId
         && firestore.exists(profilePath)
         && firestore.get(profilePath).data.get('status', 'pending_approval')
-          in ['pending_approval', 'approved'];
+          in ['pending_approval', 'pending', 'approved'];
     }
 
     function canUploadDriverDocuments(driverId) {
@@ -37,7 +37,7 @@ service firebase.storage {
         && request.auth.uid == driverId
         && firestore.exists(profilePath)
         && firestore.get(profilePath).data.get('status', 'pending_approval')
-          in ['pending_approval', 'pending'];
+          in ['pending_approval', 'pending', 'approved'];
     }
 
     function validDriverDocumentUpload() {
@@ -47,6 +47,13 @@ service firebase.storage {
     }
 
     match /drivers/{driverId}/documents/{fileName} {
+      allow read: if isAdmin() || canReadDriverDocuments(driverId);
+      allow create, update: if canUploadDriverDocuments(driverId)
+        && validDriverDocumentUpload();
+      allow delete: if isAdmin() || canUploadDriverDocuments(driverId);
+    }
+
+    match /drivers/{driverId}/selfie_checks/{fileName} {
       allow read: if isAdmin() || canReadDriverDocuments(driverId);
       allow create, update: if canUploadDriverDocuments(driverId)
         && validDriverDocumentUpload();

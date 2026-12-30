@@ -149,8 +149,16 @@ class LegalScreen extends StatelessWidget {
               'Annulation et réclamations',
               'Vous pouvez consulter l’état de votre réservation dans l’application. Les frais éventuels d’annulation doivent être communiqués avant leur application. '
                   'Pour signaler un problème de trajet, de paiement ou de comportement, contactez contact@gmhvtc.fr en indiquant la référence de la course. '
-                  'Après une réclamation préalable restée sans solution, un consommateur peut saisir le médiateur de la consommation compétent. '
-                  'Les coordonnées du médiateur désigné doivent être communiquées par le professionnel.',
+                  'Après une réclamation préalable restée sans solution, un consommateur peut saisir le médiateur de la consommation compétent.',
+            ),
+            const SizedBox(height: 12),
+            _buildParagraph(
+              context,
+              'Médiation de la consommation — adhésion en cours',
+              'GMH MOTORS effectue actuellement les démarches d’adhésion au CM2C. Ces coordonnées sont provisoires et CM2C ne sera le médiateur désigné qu’après validation de l’adhésion. '
+                  'CM2C — 49 rue de Ponthieu, 75008 Paris. '
+                  'Saisine : declarer-un-litige@cm2c.net ou www.cm2c.net/comment-nous-saisir.php. '
+                  'Téléphone : 01 89 47 00 14.',
             ),
             const SizedBox(height: 12),
             _buildParagraph(
