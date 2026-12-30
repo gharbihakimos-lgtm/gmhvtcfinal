@@ -65,7 +65,7 @@ class LegalScreen extends StatelessWidget {
               context,
               '3. Planchers légaux ARPE & commission GMH VTC',
               'Conformément aux accords du secteur des plateformes VTC (ARPE), la rémunération nette du chauffeur respecte au minimum : '
-                  '9,00 € net par course, 1,00 € net par kilomètre et 30,00 € net par heure d\'activité (0,50 €/min). '
+                  '9,00 € net par course et 1,00 € net par kilomètre. '
                   'La commission plateforme de référence est de 15 % TTC (paramétrable). '
                   'Les codes promotionnels offerts aux passagers sont intégralement financés par GMH VTC et ne sont jamais déduits de la part du chauffeur.',
             ),

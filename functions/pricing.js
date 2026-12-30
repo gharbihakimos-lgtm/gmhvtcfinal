@@ -9,7 +9,6 @@
  * Intègre les planchers légaux ARPE France :
  *  - 9,00 € net minimum par course chauffeur (après commission)
  *  - 1,00 € net minimum par kilomètre
- *  - 30,00 € net minimum par heure d'activité (0,50 €/min)
  */
 
 'use strict';
@@ -17,7 +16,6 @@
 const ARPE_DEFAULTS = {
   minNetPerRide: 9.0,
   minNetPerKm: 1.0,
-  minNetPerMin: 0.5, // 30 € / heure
   defaultCommissionRate: 0.15, // 15 %
 };
 
@@ -59,14 +57,13 @@ function toPositiveNumber(value) {
  * Plancher brut (avant code promo) garantissant les minima nets ARPE au chauffeur
  * après prélèvement de la commission plateforme.
  */
-function arpeMinGrossEuros(distanceKm, durationMinutes, commissionRate = ARPE_DEFAULTS.defaultCommissionRate) {
+function arpeMinGrossEuros(distanceKm, _durationMinutes, commissionRate = ARPE_DEFAULTS.defaultCommissionRate) {
   const rate = (typeof commissionRate === 'number' && Number.isFinite(commissionRate) && commissionRate >= 0 && commissionRate < 0.95)
     ? commissionRate
     : ARPE_DEFAULTS.defaultCommissionRate;
   const minNet = Math.max(
     ARPE_DEFAULTS.minNetPerRide,
     Math.max(0, distanceKm) * ARPE_DEFAULTS.minNetPerKm,
-    Math.max(0, durationMinutes) * ARPE_DEFAULTS.minNetPerMin,
   );
   // Arrondi au centime supérieur pour ne jamais descendre sous 9,00 € net.
   return Math.ceil((minNet / (1 - rate)) * 100) / 100;

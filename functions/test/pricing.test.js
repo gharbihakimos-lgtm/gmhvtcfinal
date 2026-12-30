@@ -32,14 +32,6 @@ test('Éco course courte : minimum légal ARPE appliqué (≥ 9 € net chauffeu
   assert.equal(q.priceCents, 1060);
 });
 
-test('ARPE : plancher 30 €/h respecté sur trajet lent', () => {
-  const q = calculateQuote({
-    vehicles, vehicleId: 'eco', distanceKm: 5, durationMinutes: 40, passengers: 1, now: at(10),
-  });
-  // Brut classique : 2 + 7.5 + 10 = 19.50 €, mais ARPE 30 €/h sur 40 min = 20 € net => ceil(20/0.85) = 23.53 €
-  assert.equal(q.basePriceCents, 2353);
-});
-
 test('Éco course standard : base + km + min', () => {
   const q = calculateQuote({
     vehicles, vehicleId: 'eco', distanceKm: 20, durationMinutes: 20, passengers: 1, now: at(10),

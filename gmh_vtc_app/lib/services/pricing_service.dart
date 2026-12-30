@@ -227,14 +227,12 @@ class PricingService {
     );
   }
 
-  /// Plancher légal ARPE France (9 € net/course, 1 €/km, 30 €/h = 0,50 €/min).
+  /// Plancher légal ARPE France (9 € net/course, 1 €/km).
   static double _arpeMinGrossEuros(double distanceKm, double durationMinutes) {
     final rate = _commissionRate.clamp(0.0, 0.90);
     final byKm = (distanceKm > 0 ? distanceKm : 0.0) * 1.0;
-    final byMin = (durationMinutes > 0 ? durationMinutes : 0.0) * 0.5;
     double minNet = 9.0;
     if (byKm > minNet) minNet = byKm;
-    if (byMin > minNet) minNet = byMin;
     return (minNet / (1.0 - rate) * 100.0).ceilToDouble() / 100.0;
   }
 
