@@ -68,10 +68,14 @@ class _BonDeCommandeScreenState extends State<BonDeCommandeScreen> {
   String _formatOrderText(Map<String, dynamic> ride) {
     final fmt = DateFormat('dd/MM/yyyy HH:mm');
     final created = (ride['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now();
+    final scheduled = (ride['scheduledAt'] as Timestamp?)?.toDate();
     final driverName =
         '${_driverData['firstName'] ?? ''} ${_driverData['lastName'] ?? ''}'.trim();
     final details = _driverData['vehicleDetails'] as Map<String, dynamic>?;
-    final plate = details?['licensePlate'] ?? details?['plate'] ?? '—';
+    final plate = details?['registration'] ??
+        details?['licensePlate'] ??
+        details?['plate'] ??
+        '—';
     final pickup = AddressUtils.formatAddress(
       ride['pickup']?['address'] ?? ride['pickupAddress'],
     );
@@ -83,9 +87,12 @@ class _BonDeCommandeScreenState extends State<BonDeCommandeScreen> {
     final price = ((ride['finalPrice'] ?? ride['price'] ?? 0) as num)
         .toStringAsFixed(2);
     return '''
-BON DE COMMANDE VTC — GMH VTC
+BON DE COMMANDE VTC — GMH VTC (Art. R3120-2 Code des transports)
+Exploitant / Centrale : GMH MOTORS SASU — SIRET 992 745 901 00015
+Siège : 280 rue de Fougères, 35700 Rennes
 Référence : ${(ride['id'] ?? '').toString().toUpperCase()}
 Date de commande : ${fmt.format(created)}
+Prise en charge prévue : ${scheduled != null ? fmt.format(scheduled) : fmt.format(created)}
 Chauffeur : ${driverName.isEmpty ? 'Chauffeur GMH VTC' : driverName}
 Carte VTC : ${_driverData['vtcCardNumber'] ?? '—'}
 Véhicule / Plaque : ${_driverData['vehicle'] ?? 'VTC'} ($plate)

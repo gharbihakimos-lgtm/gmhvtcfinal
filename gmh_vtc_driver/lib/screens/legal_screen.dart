@@ -16,10 +16,10 @@ class LegalScreen extends StatelessWidget {
           onPressed: () => Navigator.pop(context),
         ),
         title: Text(
-          'Mentions Légales',
+          'Mentions Légales & Contrat Chauffeur',
           style: TextStyle(
             color: context.textPrimary,
-            fontSize: 18,
+            fontSize: 17,
             fontWeight: FontWeight.w600,
           ),
         ),
@@ -30,236 +30,133 @@ class LegalScreen extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // ─── Section 1 : CGU ───
-            _buildSectionHeader(context, 'CONDITIONS GÉNÉRALES D\'UTILISATION'),
+            Text(
+              'Dernière mise à jour : 30 décembre 2026',
+              style: TextStyle(
+                color: context.textSecondary,
+                fontSize: 12,
+                fontStyle: FontStyle.italic,
+              ),
+            ),
+            const SizedBox(height: 16),
+
+            // ─── Section 1 : Contrat de partenariat & Mandat ───
+            _buildSectionHeader(context, 'CONTRAT DE PARTENARIAT & MANDAT D\'ENCAISSEMENT'),
             const SizedBox(height: 16),
 
             _buildParagraph(
               context,
-              'Objet du service',
-              'La plateforme GMH VTC met en relation des utilisateurs avec des chauffeurs privés titulaires d\'une carte professionnelle VTC. '
-                  'Le service permet la réservation de trajets à la demande ou programmés, dans le respect de la réglementation française en vigueur relative au transport de personnes. '
-                  'L\'utilisation de l\'application implique l\'acceptation pleine et entière des présentes conditions générales d\'utilisation.',
+              '1. Statut indépendant et centrale de réservation',
+              'GMH MOTORS SASU exploite la centrale de réservation électronique GMH VTC (articles L3142-1 et suivants du Code des transports). '
+                  'Le chauffeur partenaire exerce en toute indépendance (entrepreneur individuel ou société) sans aucun lien de subordination. '
+                  'Il reste libre de ses horaires de connexion, de l\'acceptation ou du refus de chaque course, du choix de son itinéraire et de l\'utilisation d\'autres plateformes.',
             ),
             const SizedBox(height: 12),
 
             _buildParagraph(
               context,
-              'Inscription et compte utilisateur',
-              'Pour accéder au service, l\'utilisateur doit créer un compte en fournissant des informations exactes et à jour, notamment son adresse email et un mot de passe sécurisé. '
-                  'L\'utilisateur est responsable de la confidentialité de ses identifiants de connexion. '
-                  'Toute activité réalisée depuis son compte est réputée avoir été effectuée par l\'utilisateur lui-même. '
-                  'GMH VTC se réserve le droit de suspendre ou de supprimer tout compte en cas de violation des présentes conditions.',
+              '2. Liberté de refus et transparence préalable',
+              'Avant toute acceptation, la plateforme affiche : l\'adresse de prise en charge, la destination, la distance, la durée estimée, le mode de paiement (Carte ou Espèces), ainsi que le revenu net garanti après commission. '
+                  'Aucun refus de course (en offre directe ou dans le Radar) n\'entraîne de pénalité ni de déconnexion automatique.',
             ),
             const SizedBox(height: 12),
 
             _buildParagraph(
               context,
-              'Utilisation du service',
-              'L\'utilisateur s\'engage à utiliser le service de manière conforme à sa destination. '
-                  'Il est interdit d\'utiliser la plateforme à des fins illicites, frauduleuses ou portant atteinte aux droits de tiers. '
-                  'Les réservations passées via l\'application constituent un engagement ferme. '
-                  'Toute annulation tardive ou absence non signalée pourra donner lieu à des frais conformément à la grille tarifaire en vigueur.',
+              '3. Planchers légaux ARPE & commission GMH VTC',
+              'Conformément aux accords du secteur des plateformes VTC (ARPE), la rémunération nette du chauffeur respecte au minimum : '
+                  '9,00 € net par course, 1,00 € net par kilomètre et 30,00 € net par heure d\'activité (0,50 €/min). '
+                  'La commission plateforme de référence est de 15 % TTC (paramétrable). '
+                  'Les codes promotionnels offerts aux passagers sont intégralement financés par GMH VTC et ne sont jamais déduits de la part du chauffeur.',
             ),
             const SizedBox(height: 12),
 
             _buildParagraph(
               context,
-              'Responsabilités',
-              'GMH VTC agit en qualité d\'intermédiaire technique entre les utilisateurs et les chauffeurs partenaires. '
-                  'La société ne saurait être tenue responsable des retards liés aux conditions de circulation, des dommages causés par un tiers ou des événements de force majeure. '
-                  'Les chauffeurs partenaires sont des professionnels indépendants, assurés et titulaires de toutes les autorisations nécessaires à l\'exercice de leur activité.',
+              '4. Mandat d\'encaissement (Carte & Espèces)',
+              'Pour les courses réglées par carte bancaire, le chauffeur donne mandat à GMH MOTORS SASU d\'encaisser le prix de la course via Stripe Connect et de lui reverser sa part nette après déduction de la commission plateforme. '
+                  'Pour les courses en espèces, le chauffeur encaisse directement la totalité auprès du passager ; la commission due à GMH VTC est automatiquement compensée sur les règlements par carte suivants. '
+                  'Les frais d\'annulation (no-show après 5 min sur carte) sont également reversés au chauffeur selon les mêmes conditions.',
             ),
             const SizedBox(height: 12),
 
             _buildParagraph(
               context,
-              'Données personnelles',
-              'Les données personnelles collectées dans le cadre de l\'utilisation du service sont traitées conformément à la réglementation en vigueur, '
-                  'notamment le Règlement Général sur la Protection des Données (RGPD). '
-                  'Pour plus d\'informations, veuillez consulter notre Politique de Confidentialité ci-dessous.',
+              '5. Bon de commande VTC et interdiction de maraude',
+              'Conformément à l\'article R3120-2 du Code des transports, la maraude électronique et le racolage sur la voie publique sont strictement interdits. '
+                  'Un bon de commande électronique nominatif (mentionnant l\'exploitant, le chauffeur, le véhicule, le passager et les adresses) est généré pour chaque course et doit être présenté en cas de contrôle routier.',
             ),
 
             const SizedBox(height: 32),
             Divider(color: context.divider),
             const SizedBox(height: 32),
 
-            // ─── Section 2 : Politique de confidentialité ───
-            _buildSectionHeader(context, 'POLITIQUE DE CONFIDENTIALITÉ'),
+            // ─── Section 2 : Documents, Contrôles & Sécurité ───
+            _buildSectionHeader(context, 'DOCUMENTS OBLIGATOIRES, CONTRÔLES & SÉCURITÉ'),
             const SizedBox(height: 16),
 
             _buildParagraph(
               context,
-              'Collecte de données',
-              'Dans le cadre de l\'utilisation de l\'application GMH VTC, nous collectons les données suivantes : '
-                  'nom, prénom, adresse email, numéro de téléphone, données de localisation GPS lors des trajets, '
-                  'informations de paiement (traitées de manière sécurisée par nos prestataires certifiés PCI-DSS), '
-                  'et historique des courses. Ces données sont nécessaires à la fourniture du service et à l\'amélioration de l\'expérience utilisateur.',
+              'Carte professionnelle VTC & exploitant',
+              'Le chauffeur doit détenir une carte professionnelle VTC valide (art. L3122-4 du Code des transports) et être rattaché à une entreprise inscrite au registre REVTC. '
+                  'Il s\'engage à signaler sous 24 heures toute suspension, retrait ou modification de ses titres.',
             ),
             const SizedBox(height: 12),
 
             _buildParagraph(
               context,
-              'Droits de l\'utilisateur',
-              'Conformément au RGPD, vous disposez d\'un droit d\'accès, de rectification, de portabilité et de suppression de vos données personnelles. '
-                  'Vous pouvez également vous opposer au traitement de vos données ou demander la limitation de celui-ci. '
-                  'Pour exercer ces droits, vous pouvez nous contacter à l\'adresse suivante : contact@gmhvtc.fr. '
-                  'Nous nous engageons à traiter votre demande dans un délai maximum de 30 jours.',
+              'Véhicule, assurance RC Pro & macaron',
+              'Le véhicule doit respecter les normes VTC (âge, puissance, propreté, contrôle technique à jour, macaron VTC apposé) et être couvert par une assurance responsabilité civile professionnelle pour le transport de personnes à titre onéreux. '
+                  'Tout ajout de véhicule dans l\'application est soumis à validation administrative préalable.',
             ),
             const SizedBox(height: 12),
 
             _buildParagraph(
               context,
-              'Suppression des données',
-              'Vous pouvez demander la suppression de votre compte et de l\'ensemble de vos données personnelles à tout moment. '
-                  'La demande sera examinée dans les délais applicables au RGPD, '
-                  'sous réserve des obligations légales de conservation, notamment fiscales et comptables. '
-                  'Les données anonymisées à des fins statistiques pourront être conservées.',
+              'Expiration des documents & suspension automatique',
+              'À compter de 30 jours avant l\'échéance d\'un justificatif, une notification quotidienne est envoyée au chauffeur. '
+                  'En cas d\'expiration non renouvelée d\'un document obligatoire, le compte est automatiquement suspendu et ne peut plus recevoir de courses jusqu\'à mise à jour et validation par l\'administration.',
             ),
             const SizedBox(height: 12),
 
             _buildParagraph(
               context,
-              'Cookies et traceurs',
-              'L\'application GMH VTC utilise des technologies de suivi limitées et strictement nécessaires au bon fonctionnement du service. '
-                  'Aucun cookie publicitaire n\'est utilisé. '
-                  'Les données de session et de préférences utilisateur sont stockées localement sur l\'appareil. '
-                  'Vous pouvez gérer vos préférences de confidentialité depuis les paramètres de l\'application.',
+              'Contrôles d\'identité (selfie aléatoire) et antifraude',
+              'Pour garantir la sécurité des passagers et empêcher le prêt de compte, l\'application peut demander aléatoirement un selfie de vérification (1 à 3 fois par semaine) comparé au selfie d\'inscription. '
+                  'De même, un démarrage à plus de 200 m du point de prise en charge ou une clôture de course à plus de 200 m de la destination (ou < 60 s) déclenche une vérification de sécurité. '
+                  'En cas de signalement d\'incident, le règlement est mis en attente pour arbitrage administratif (100 %, 50 % ou 0 %).',
+            ),
+            const SizedBox(height: 12),
+
+            _buildParagraph(
+              context,
+              'Code de conduite & urgence',
+              'Le chauffeur s\'engage à adopter une attitude courtoise, une tenue soignée, à respecter la confidentialité des passagers, à conduire sobrement et à respecter strictement le Code de la route. '
+                  'En cas d\'urgence ou de danger, le chauffeur dispose dans l\'application d\'un bouton SOS (appel 112 et alerte SMS géolocalisée).',
             ),
 
             const SizedBox(height: 32),
             Divider(color: context.divider),
             const SizedBox(height: 32),
 
-            const SizedBox(height: 32),
-            Divider(color: context.divider),
-            const SizedBox(height: 32),
-            _buildSectionHeader(context, 'INFORMATIONS SUR LES COURSES'),
-            const SizedBox(height: 16),
-            _buildParagraph(
-              context,
-              'Prix et paiement',
-              'Le prix estimé est affiché avant la commande. Il dépend notamment du véhicule, de la distance, de la durée et des éventuels suppléments indiqués. '
-                  'Le montant final peut évoluer si le trajet ou les prestations changent, notamment en cas d’attente. Consultez le détail de la course et contactez l’assistance en cas de contestation. '
-                  'Les courses Groupe sont réservables uniquement en espèces. Les paiements par carte disponibles sont traités par Stripe.',
-            ),
-            const SizedBox(height: 12),
-            _buildParagraph(
-              context,
-              'Annulation et réclamations',
-              'Vous pouvez consulter l’état de votre réservation dans l’application. Les frais éventuels d’annulation doivent être communiqués avant leur application. '
-                  'Pour signaler un problème de trajet, de paiement ou de comportement, contactez contact@gmhvtc.fr en indiquant la référence de la course. '
-                  'Après une réclamation préalable restée sans solution, un consommateur peut saisir le médiateur de la consommation compétent.',
-            ),
-            const SizedBox(height: 12),
-            _buildParagraph(
-              context,
-              'Médiation de la consommation — adhésion en cours',
-              'GMH MOTORS effectue actuellement les démarches d’adhésion au CM2C. Ces coordonnées sont provisoires et CM2C ne sera le médiateur désigné qu’après validation de l’adhésion. '
-                  'CM2C — 49 rue de Ponthieu, 75008 Paris. '
-                  'Saisine : declarer-un-litige@cm2c.net ou www.cm2c.net/comment-nous-saisir.php. '
-                  'Téléphone : 01 89 47 00 14.',
-            ),
-            const SizedBox(height: 12),
-            _buildParagraph(
-              context,
-              'Accessibilité et assistance',
-              'Signalez vos besoins de mobilité lors de la réservation ou contactez l’assistance pour préparer la prise en charge. '
-                  'En cas d’urgence, contactez les services d’urgence compétents. Pour toute autre difficulté, utilisez l’assistance de l’application.',
-            ),
-            const SizedBox(height: 32),
-            Divider(color: context.divider),
-            const SizedBox(height: 32),
-            _buildSectionHeader(context, 'UTILISATION DES DONNÉES'),
-            const SizedBox(height: 16),
-            _buildParagraph(
-              context,
-              'Finalités et destinataires',
-              'Les données du compte, les adresses de prise en charge et de destination, la localisation pendant le service, les échanges et l’historique servent à organiser et suivre les courses, gérer les comptes et traiter les demandes. '
-                  'Pour les chauffeurs, les justificatifs professionnels et du véhicule servent à examiner le dossier. '
-                  'Les données nécessaires sont communiquées aux intervenants concernés par la course et aux prestataires utilisés pour l’hébergement, les notifications, les itinéraires et les paiements. '
-                  'Les traitements nécessaires au service reposent sur l’exécution du contrat. Les obligations comptables relèvent des obligations légales.',
-            ),
-            const SizedBox(height: 12),
-            _buildParagraph(
-              context,
-              'Localisation et conservation',
-              'La localisation dépend des autorisations de votre appareil ou navigateur. Vous pouvez les modifier dans ses réglages. '
-                  'Sans localisation, renseignez manuellement une adresse de départ lorsque cette option est disponible. '
-                  'Les données sont conservées pendant la durée nécessaire à chaque finalité, puis supprimées ou archivées selon les obligations applicables. '
-                  'Certains prestataires peuvent traiter des données hors de l’Espace économique européen. Contactez-nous pour connaître les garanties applicables.',
-            ),
-            const SizedBox(height: 12),
-            _buildParagraph(
-              context,
-              'Réclamation auprès de la CNIL',
-              'Pour exercer vos droits sur vos données, écrivez à contact@gmhvtc.fr. Vous pouvez également adresser une réclamation à la CNIL sur cnil.fr.',
-            ),
-            const SizedBox(height: 32),
-            Divider(color: context.divider),
-            const SizedBox(height: 32),
-            _buildSectionHeader(context, 'INFORMATIONS POUR LES CHAUFFEURS'),
-            const SizedBox(height: 16),
-            _buildParagraph(
-              context,
-              'Proposition de course et rémunération',
-              'Avant d’accepter une proposition, consultez la destination, la distance et le prix minimal garanti après déduction de la commission lorsque ces informations sont présentées. '
-                  'Le détail des frais et de la rémunération figure dans les éléments de course et de gains. Contactez l’assistance en cas d’écart.',
-            ),
-            const SizedBox(height: 12),
-            _buildParagraph(
-              context,
-              'Liberté du chauffeur',
-              'Le chauffeur indépendant peut accepter ou refuser une proposition et choisir son itinéraire en tenant compte des conditions de circulation. '
-                  'Le refus d’une proposition ne doit pas entraîner de pénalisation. Pour signaler une difficulté concernant votre compte ou une décision de la plateforme, contactez l’assistance.',
-            ),
-            const SizedBox(height: 12),
-            // ─── Section 3 : Conditions spécifiques chauffeur ───
-            _buildSectionHeader(context, 'CONDITIONS SPÉCIFIQUES CHAUFFEUR'),
+            // ─── Section 3 : RGPD & Données personnelles ───
+            _buildSectionHeader(context, 'PROTECTION DES DONNÉES (RGPD)'),
             const SizedBox(height: 16),
 
             _buildParagraph(
               context,
-              'Obligations du chauffeur',
-              'Le chauffeur partenaire s\'engage à fournir un service de transport de qualité, '
-                  'dans le respect des règles de sécurité routière et du code de la route. '
-                  'Il doit maintenir son véhicule en parfait état de propreté et de fonctionnement, '
-                  'et accueillir chaque passager avec courtoisie et professionnalisme. '
-                  'Le chauffeur doit être ponctuel et respecter les horaires de prise en charge confirmés via l\'application.',
+              'Finalités et géolocalisation',
+              'Les données d\'identité, coordonnées, justificatifs professionnels, selfies de contrôle, données bancaires (Stripe Connect) et positions GPS en ligne servent exclusivement à l\'attribution des courses, à la vérification réglementaire, aux reversements financiers et à la lutte contre la fraude.',
             ),
             const SizedBox(height: 12),
 
             _buildParagraph(
               context,
-              'Carte professionnelle VTC',
-              'Tout chauffeur partenaire de GMH VTC doit être titulaire d\'une carte professionnelle VTC en cours de validité, '
-                  'délivrée par la préfecture compétente conformément à l\'article L3122-4 du Code des transports. '
-                  'Le chauffeur s\'engage à présenter sa carte lors de toute demande des autorités compétentes '
-                  'et à informer GMH VTC de tout changement de statut, suspension ou retrait de sa carte dans un délai de 24 heures. '
-                  'Le défaut de carte professionnelle valide entraînera la suspension immédiate du compte chauffeur.',
-            ),
-            const SizedBox(height: 12),
-
-            _buildParagraph(
-              context,
-              'Assurance et véhicule',
-              'Le chauffeur doit disposer d\'une assurance responsabilité civile professionnelle couvrant le transport de personnes à titre onéreux. '
-                  'Le véhicule utilisé doit être conforme aux exigences réglementaires applicables aux VTC, '
-                  'notamment en termes d\'âge du véhicule, de puissance, de nombre de places et de contrôle technique à jour. '
-                  'Le chauffeur doit être en mesure de fournir à tout moment les justificatifs d\'assurance et de contrôle technique.',
-            ),
-            const SizedBox(height: 12),
-
-            _buildParagraph(
-              context,
-              'Code de conduite',
-              'Le chauffeur s\'engage à respecter le code de conduite GMH VTC, qui inclut : '
-                  'le respect de la confidentialité des conversations des passagers, '
-                  'l\'interdiction de consommation d\'alcool ou de substances illicites pendant le service, '
-                  'le port d\'une tenue vestimentaire soignée et professionnelle, '
-                  'l\'assistance aux passagers à mobilité réduite dans la mesure du possible, '
-                  'et le respect strict de l\'itinéraire le plus adapté ou de celui demandé par le passager. '
-                  'Tout manquement au code de conduite pourra entraîner un avertissement, une suspension temporaire ou une exclusion définitive de la plateforme.',
+              'Durées de conservation et droits',
+              '• Justificatifs professionnels et véhicules : durée du partenariat + 5 ans.\n'
+                  '• Pièces comptables et relevés de commissions : 10 ans (art. L123-22 Code de commerce).\n'
+                  '• Localisation GPS en direct : supprimée dès déconnexion ou fin de course.\n'
+                  'Vous disposez d\'un droit d\'accès, de rectification, de portabilité et de suppression via contact@gmhvtc.fr ou la CNIL (www.cnil.fr).',
             ),
 
             const SizedBox(height: 32),
@@ -271,27 +168,14 @@ class LegalScreen extends StatelessWidget {
             const SizedBox(height: 16),
 
             _buildInfoRow(context, 'Raison sociale', 'GMH MOTORS SASU'),
-            _buildInfoRow(context, 'Capital', '10 000 €'),
-            _buildInfoRow(
-              context,
-              'Siège social',
-              '280 rue de fougeres 35700 Rennes',
-            ),
-            _buildInfoRow(context, 'SIRET', '99274590100015'),
+            _buildInfoRow(context, 'Capital social', '10 000 €'),
+            _buildInfoRow(context, 'Siège social', '280 rue de Fougères, 35700 Rennes'),
+            _buildInfoRow(context, 'SIRET', '992 745 901 00015'),
             _buildInfoRow(context, 'RCS', 'Rennes'),
             _buildInfoRow(context, 'Dir. publication', 'Gharbi Mohamed Hakim'),
-            _buildInfoRow(context, 'Email', 'contact@gmhvtc.fr'),
-            _buildInfoRow(
-              context,
-              'Hébergement',
-              'Google LLC, Firebase Hosting',
-            ),
-            _buildInfoRow(context, 'Droit applicable', 'Droit français'),
-            _buildInfoRow(
-              context,
-              'Litiges',
-              'Les juridictions compétentes sont déterminées selon les règles applicables.',
-            ),
+            _buildInfoRow(context, 'Contact & Support', 'contact@gmhvtc.fr'),
+            _buildInfoRow(context, 'Hébergement', 'Google LLC — Firebase (UE / europe-west1)'),
+            _buildInfoRow(context, 'Droit applicable', 'Droit français — Tribunaux compétents de Rennes'),
 
             const SizedBox(height: 48),
           ],

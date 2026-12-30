@@ -16,7 +16,7 @@ class EarningsScreen extends StatefulWidget {
 
 class _EarningsScreenState extends State<EarningsScreen> {
   bool _isLoading = true;
-  double _defaultCommissionRate = 0.20;
+  double _defaultCommissionRate = 0.15;
   List<Map<String, dynamic>> _rides = [];
   double _todayEarnings = 0;
   double _weekEarnings = 0;
@@ -86,7 +86,7 @@ class _EarningsScreenState extends State<EarningsScreen> {
           .get();
       if (pricingDoc.exists) {
         final rawRate =
-            ((pricingDoc.data()?['commission'] ?? 20) as num).toDouble() / 100;
+            ((pricingDoc.data()?['commission'] ?? 15) as num).toDouble() / 100;
         if (rawRate.isFinite && rawRate >= 0 && rawRate <= 1) {
           _defaultCommissionRate = rawRate;
         }

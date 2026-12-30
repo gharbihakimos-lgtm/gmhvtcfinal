@@ -282,11 +282,28 @@ class _IncomingRideSheetState extends State<IncomingRideSheet>
             builder: (context) {
               final rawPrice =
                   ((widget.rideData['price'] ?? 15.50) as num).toDouble();
+              final rawBasePrice =
+                  (widget.rideData['basePrice'] as num?)?.toDouble();
+              final hasPromo =
+                  ((widget.rideData['promoDiscount'] as num?)?.toDouble() ??
+                      0.0) >
+                  0.0;
+              final grossPrice =
+                  (hasPromo && rawBasePrice != null && rawBasePrice >= rawPrice)
+                  ? rawBasePrice
+                  : rawPrice;
               final commissionPct =
-                  ((widget.rideData['commissionPct'] ?? 20) as num).toDouble();
-              final netPrice = (widget.rideData['driverPayout'] as num?)
-                      ?.toDouble() ??
-                  rawPrice * (1 - (commissionPct / 100).clamp(0.0, 0.9));
+                  ((widget.rideData['commissionPct'] ?? 15) as num).toDouble();
+              double computedNet =
+                  grossPrice * (1 - (commissionPct / 100).clamp(0.0, 0.9));
+              if (widget.rideData['groupId'] == null &&
+                  grossPrice >= 9.0 &&
+                  computedNet < 9.0) {
+                computedNet = 9.0;
+              }
+              final netPrice =
+                  (widget.rideData['driverPayout'] as num?)?.toDouble() ??
+                  computedNet;
               final distanceKm =
                   (widget.rideData['distanceKm'] as num?)?.toDouble();
               final paymentMethod =

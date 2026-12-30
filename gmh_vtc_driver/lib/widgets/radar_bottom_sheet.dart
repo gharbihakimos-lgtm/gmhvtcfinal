@@ -262,52 +262,122 @@ class _RadarBottomSheetState extends State<RadarBottomSheet> {
                                       crossAxisAlignment: CrossAxisAlignment.start,
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Text(
-                                              "${(ride['price'] ?? 0.0).toStringAsFixed(2)} €",
-                                              style: TextStyle(
-                                                fontSize: 18,
-                                                fontWeight: FontWeight.w900,
-                                                color: context.textPrimary,
-                                              ),
-                                            ),
-                                            const SizedBox(width: 8),
-                                            Builder(
-                                              builder: (context) {
-                                                final method = (ride['paymentMethod'] ?? 'Carte bancaire').toString();
-                                                final isCash = method.toLowerCase().contains('esp');
-                                                return Container(
-                                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                                                  decoration: BoxDecoration(
-                                                    color: isCash
-                                                        ? Colors.green.withAlpha(35)
-                                                        : Colors.blueAccent.withAlpha(35),
-                                                    borderRadius: BorderRadius.circular(8),
-                                                  ),
-                                                  child: Text(
-                                                    isCash ? 'ESPÈCES' : 'CARTE',
-                                                    style: TextStyle(
-                                                      color: isCash ? Colors.green : Colors.blueAccent,
-                                                      fontSize: 10,
-                                                      fontWeight: FontWeight.w900,
+                                        Builder(
+                                          builder: (context) {
+                                            final rawPrice =
+                                                ((ride['price'] ?? 0.0) as num)
+                                                    .toDouble();
+                                            final rawBase =
+                                                (ride['basePrice'] as num?)
+                                                    ?.toDouble();
+                                            final hasPromo =
+                                                ((ride['promoDiscount'] as num?)
+                                                            ?.toDouble() ??
+                                                        0.0) >
+                                                    0.0;
+                                            final gross =
+                                                (hasPromo &&
+                                                    rawBase != null &&
+                                                    rawBase >= rawPrice)
+                                                ? rawBase
+                                                : rawPrice;
+                                            final pct =
+                                                ((ride['commissionPct'] ?? 15)
+                                                        as num)
+                                                    .toDouble();
+                                            double computedNet =
+                                                gross *
+                                                (1 - (pct / 100).clamp(0.0, 0.9));
+                                            if (ride['groupId'] == null &&
+                                                gross >= 9.0 &&
+                                                computedNet < 9.0) {
+                                              computedNet = 9.0;
+                                            }
+                                            final netPrice =
+                                                (ride['driverPayout'] as num?)
+                                                    ?.toDouble() ??
+                                                computedNet;
+                                            final distKm =
+                                                (ride['distanceKm'] as num?)
+                                                    ?.toDouble() ??
+                                                0.0;
+                                            final method =
+                                                (ride['paymentMethod'] ??
+                                                        'Carte bancaire')
+                                                    .toString();
+                                            final isCash = method
+                                                .toLowerCase()
+                                                .contains('esp');
+                                            return Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    Text(
+                                                      '${netPrice.toStringAsFixed(2)} €',
+                                                      style: TextStyle(
+                                                        fontSize: 18,
+                                                        fontWeight:
+                                                            FontWeight.w900,
+                                                        color:
+                                                            context.textPrimary,
+                                                      ),
+                                                    ),
+                                                    const SizedBox(width: 8),
+                                                    Container(
+                                                      padding:
+                                                          const EdgeInsets.symmetric(
+                                                            horizontal: 7,
+                                                            vertical: 3,
+                                                          ),
+                                                      decoration: BoxDecoration(
+                                                        color: isCash
+                                                            ? Colors.green
+                                                                  .withAlpha(35)
+                                                            : Colors.blueAccent
+                                                                  .withAlpha(
+                                                                    35,
+                                                                  ),
+                                                        borderRadius:
+                                                            BorderRadius.circular(
+                                                              8,
+                                                            ),
+                                                      ),
+                                                      child: Text(
+                                                        isCash
+                                                            ? 'ESPÈCES'
+                                                            : 'CARTE',
+                                                        style: TextStyle(
+                                                          color: isCash
+                                                              ? Colors.green
+                                                              : Colors
+                                                                    .blueAccent,
+                                                          fontSize: 10,
+                                                          fontWeight:
+                                                              FontWeight.w900,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                                if (distKm > 0)
+                                                  Text(
+                                                    'Estimation de ${(netPrice / distKm).toStringAsFixed(2).replaceAll('.', ',')}€/Km',
+                                                    style: const TextStyle(
+                                                      color: Colors.blueAccent,
+                                                      fontSize: 11,
+                                                      fontWeight:
+                                                          FontWeight.w800,
                                                     ),
                                                   ),
-                                                );
-                                              },
-                                            ),
-                                          ],
+                                              ],
+                                            );
+                                          },
                                         ),
-                                        if (((ride['distanceKm'] as num?)?.toDouble() ?? 0) > 0)
-                                          Text(
-                                            'Estimation de ${(((ride['price'] ?? 0.0) as num).toDouble() / (ride['distanceKm'] as num).toDouble()).toStringAsFixed(2).replaceAll('.', ',')}€/Km',
-                                            style: const TextStyle(
-                                              color: Colors.blueAccent,
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.w800,
-                                            ),
-                                          ),
                                       ],
                                     ),
                                     const Spacer(),

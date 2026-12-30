@@ -2279,11 +2279,17 @@ exports.acceptDriverRide = onCall({ memory: "512MiB" }, async (request) => {
 
     let activeRideId = dispatch.activeRideId || null;
     let activeRide = null;
-    if (activeRideId) {
-      const activeRideRef = db.collection("rides").doc(activeRideId);
-      const activeRideSnapshot = await transaction.get(activeRideRef);
-      activeRide = activeRideSnapshot.exists ? activeRideSnapshot.data() : null;
-    }
+    const activeRideSnapshot = activeRideId
+      ? await transaction.get(db.collection("rides").doc(activeRideId))
+      : null;
+    activeRide = activeRideSnapshot?.exists ? activeRideSnapshot.data() : null;
+    const clientSnapshot = ride.clientId
+      ? await transaction.get(db.collection("users").doc(ride.clientId))
+      : null;
+    const clientPhone = typeof clientSnapshot?.data()?.phone === "string"
+      ? clientSnapshot.data().phone.trim()
+      : "";
+    const driverPhone = typeof driver.phone === "string" ? driver.phone.trim() : "";
     const acceptanceMode = getRideAcceptanceMode({ dispatch, activeRide, driverId });
     if (acceptanceMode === "blocked") {
       throw new HttpsError(
@@ -2307,6 +2313,8 @@ exports.acceptDriverRide = onCall({ memory: "512MiB" }, async (request) => {
       status: "accepted",
       driverId,
       driverName,
+      ...(driverPhone ? { driverPhone } : {}),
+      ...(clientPhone ? { clientPhone } : {}),
       driverRatingDisplay: Number.isFinite(driverRating) ? driverRating : 5,
       requirePinCode: settingsSnapshot.data()?.requirePinCode === true,
       driverIsFinishingRide: queued,

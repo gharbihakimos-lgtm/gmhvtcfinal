@@ -3022,8 +3022,20 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           },
           onCall: () async {
             final driverPhone =
-                _currentRideData?['driverPhone'] ?? '0600000000';
-            final url = Uri.parse('tel:$driverPhone');
+                (_currentRideData?['driverPhone'] as String?)?.trim() ?? '';
+            if (driverPhone.isEmpty) {
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                      'Numéro du chauffeur indisponible. Utilisez le chat.',
+                    ),
+                  ),
+                );
+              }
+              return;
+            }
+            final url = Uri(scheme: 'tel', path: driverPhone);
             if (await canLaunchUrl(url)) {
               await launchUrl(url);
             }

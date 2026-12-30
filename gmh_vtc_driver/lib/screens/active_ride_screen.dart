@@ -23,6 +23,7 @@ import '../utils/address_utils.dart';
 
 import '../widgets/rating_dialog.dart';
 import '../widgets/safety_check_sheet.dart';
+import 'bon_de_commande_screen.dart';
 import 'ride_chat_screen.dart';
 import 'package:simple_pip_mode/simple_pip.dart';
 import 'package:simple_pip_mode/pip_widget.dart';
@@ -1862,14 +1863,33 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                             ),
                           ),
                           GestureDetector(
-                            onTap: () {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                    'Appel téléphonique bientôt disponible',
+                            onTap: () async {
+                              final clientPhone =
+                                  (_liveRideData['clientPhone'] as String?)
+                                      ?.trim() ??
+                                  '';
+                              if (clientPhone.isEmpty) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Numéro du client indisponible. Utilisez le chat.',
+                                    ),
                                   ),
-                                ),
-                              );
+                                );
+                                return;
+                              }
+                              final uri = Uri(scheme: 'tel', path: clientPhone);
+                              if (await canLaunchUrl(uri)) {
+                                await launchUrl(uri);
+                              } else if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Impossible d’ouvrir le composeur téléphonique.',
+                                    ),
+                                  ),
+                                );
+                              }
                             },
                             child: Container(
                               padding: const EdgeInsets.all(12),
@@ -2006,7 +2026,42 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                         ),
                         const SizedBox(height: 16),
                         Divider(color: context.divider, height: 1),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            onPressed: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => BonDeCommandeScreen(
+                                    activeRide: _liveRideData,
+                                  ),
+                                ),
+                              );
+                            },
+                            icon: Icon(
+                              Icons.description_outlined,
+                              color: context.primary,
+                              size: 18,
+                            ),
+                            label: Text(
+                              'Bon de commande VTC',
+                              style: TextStyle(
+                                color: context.textPrimary,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              side: BorderSide(color: context.divider),
+                              padding: const EdgeInsets.symmetric(vertical: 11),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
                       ],
 
                       // Quick Actions (Je suis arrivé)
