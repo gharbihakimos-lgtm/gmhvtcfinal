@@ -27,8 +27,13 @@ async function getOrCreateStripeCustomer(stripe, uid, email) {
   const userSnapshot = await userRef.get();
   const storedId = userSnapshot.data()?.stripeCustomerId;
   if (storedId) {
-    const stored = await stripe.customers.retrieve(storedId);
-    if (!stored.deleted && stored.metadata?.firebaseUID === uid) return stored;
+    try {
+      const stored = await stripe.customers.retrieve(storedId);
+      if (!stored.deleted && stored.metadata?.firebaseUID === uid) return stored;
+    } catch (err) {
+      // Customer may belong to the previous Stripe account; create a new one below.
+      if (err?.code !== 'resource_missing') throw err;
+    }
   }
   const existing = await stripe.customers.search({
     query: `metadata['firebaseUID']:'${uid}'`, limit: 1,
@@ -36,7 +41,7 @@ async function getOrCreateStripeCustomer(stripe, uid, email) {
   const customer = existing.data[0] || await stripe.customers.create({
     email: email || undefined,
     metadata: { firebaseUID: uid },
-  }, { idempotencyKey: `firebase-customer-${uid}` });
+  }, { idempotencyKey: `firebase-customer-v2-${uid}` });
   await userRef.set({ stripeCustomerId: customer.id }, { merge: true });
   return customer;
 }
@@ -994,7 +999,7 @@ exports.createStripeConnectAccount = onCall({ secrets: [stripeSecretKey] }, asyn
           card_payments: { requested: true },
           transfers: { requested: true },
         },
-      }, { idempotencyKey: `driver-connect-${driverId}` });
+      }, { idempotencyKey: `driver-connect-v2-${driverId}` });
       accountId = account.id;
 
       await ref.update({

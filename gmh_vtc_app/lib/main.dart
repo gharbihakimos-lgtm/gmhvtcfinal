@@ -98,7 +98,7 @@ void main() async {
   });
   
   if (!kIsWeb) {
-    Stripe.publishableKey = 'pk_live_51SJFejPrSp37VxZeAkP1D2sYx8GENYkiX2ObZKZzKR9ndzmlci4o3xPPfIscluALjXqNjHX8j8i4f7d8xyllxyoj00tGRxqCO4';
+    Stripe.publishableKey = 'pk_live_51UsaWpArIYG0nvWwbKXPqzAmTlftoHOrKzobguiOiY1HdMJUPwJ8LFBZg04t5W0GaFZVEoOYGYuHvrM9j3Gj5fgL00r5CD94MK';
     await Stripe.instance.applySettings();
   }
   
