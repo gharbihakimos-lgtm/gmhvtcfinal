@@ -1,16 +1,19 @@
-const { onCall, HttpsError } = require("firebase-functions/v2/https");
+const { onCall, onRequest, HttpsError } = require("firebase-functions/v2/https");
 const { onDocumentCreated, onDocumentUpdated } = require("firebase-functions/v2/firestore");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { setGlobalOptions } = require("firebase-functions/v2");
 const { defineSecret } = require("firebase-functions/params");
 const { createRideQuote: buildQuote, requireQuote, routeGeometry } = require("./quotes");
 const { releaseCheckout } = require("./webCheckoutRelease");
+const { processStripeWebhookRequest } = require("./stripeWebhook");
 const {
   canReceiveRideOffer: canDispatchReceiveRideOffer,
   getRideAcceptanceMode,
 } = require("./driverDispatch");
 const admin = require("firebase-admin");
 const stripeSecretKey = defineSecret("STRIPE_SECRET_KEY");
+const stripeWebhookSecret = defineSecret("STRIPE_WEBHOOK_SECRET");
+const stripeConnectWebhookSecret = defineSecret("STRIPE_CONNECT_WEBHOOK_SECRET");
 const contactEmail = 'contact@gmhvtc.fr';
 const hostingerEmailPassword = defineSecret("HOSTINGER_EMAIL_PASSWORD");
 const createContactMailer = () => require("nodemailer").createTransport({
@@ -978,6 +981,21 @@ function summarizeStripeAccount(account) {
     requirementsDueCount: requirementsDue.length,
   };
 }
+
+exports.stripeWebhook = onRequest(
+  { secrets: [stripeSecretKey, stripeWebhookSecret, stripeConnectWebhookSecret], cors: false },
+  async (req, res) => {
+    await processStripeWebhookRequest({
+      req,
+      res,
+      stripe: getStripe(),
+      webhookSecrets: [stripeWebhookSecret.value(), stripeConnectWebhookSecret.value()],
+      db: admin.firestore(),
+      timestamp: () => admin.firestore.FieldValue.serverTimestamp(),
+      summarizeStripeAccount,
+    });
+  },
+);
 
 exports.createStripeConnectAccount = onCall({ secrets: [stripeSecretKey] }, async (request) => {
   const auth = request.auth;
