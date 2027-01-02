@@ -7,6 +7,10 @@ const { createRideQuote: buildQuote, requireQuote, routeGeometry } = require("./
 const { releaseCheckout } = require("./webCheckoutRelease");
 const { processStripeWebhookRequest } = require("./stripeWebhook");
 const {
+  calculateRidePoints,
+  applyQuarterlyPoints,
+} = require("./loyaltyPoints");
+const {
   canReceiveRideOffer: canDispatchReceiveRideOffer,
   getRideAcceptanceMode,
 } = require("./driverDispatch");
@@ -981,6 +985,49 @@ function summarizeStripeAccount(account) {
     requirementsDueCount: requirementsDue.length,
   };
 }
+
+exports.awardQuarterlyLoyaltyPoints = onDocumentUpdated("rides/{rideId}", async (event) => {
+  const before = event.data?.before?.data() || {};
+  const after = event.data?.after?.data() || {};
+  if (before.status === "completed" || after.status !== "completed") return;
+  if (after.vehicleType === "Bonus Quête" || after.loyaltyAwarded === true) return;
+
+  const db = admin.firestore();
+  const rideRef = event.data.after.ref;
+  const priceEur = Number(after.price ?? after.basePrice ?? 0);
+  const surge = Number(after.surge ?? 1);
+  const isPeak = surge > 1;
+  const now = new Date();
+
+  await db.runTransaction(async (tx) => {
+    const freshRide = await tx.get(rideRef);
+    if (!freshRide.exists || freshRide.data()?.loyaltyAwarded === true) return;
+
+    if (after.driverId) {
+      const driverRef = db.collection("drivers").doc(after.driverId);
+      const driverSnap = await tx.get(driverRef);
+      if (driverSnap.exists) {
+        const current = driverSnap.data()?.loyalty || {};
+        const earned = calculateRidePoints({ role: "driver", priceEur, isPeak });
+        const next = applyQuarterlyPoints({ currentState: current, role: "driver", earnedPoints: earned, now });
+        tx.set(driverRef, { loyalty: next }, { merge: true });
+      }
+    }
+
+    if (after.userId) {
+      const userRef = db.collection("users").doc(after.userId);
+      const userSnap = await tx.get(userRef);
+      if (userSnap.exists) {
+        const current = userSnap.data()?.loyalty || {};
+        const earned = calculateRidePoints({ role: "client", priceEur, isPeak });
+        const next = applyQuarterlyPoints({ currentState: current, role: "client", earnedPoints: earned, now });
+        tx.set(userRef, { loyalty: next }, { merge: true });
+      }
+    }
+
+    tx.set(rideRef, { loyaltyAwarded: true }, { merge: true });
+  });
+});
 
 exports.stripeWebhook = onRequest(
   { secrets: [stripeSecretKey, stripeWebhookSecret, stripeConnectWebhookSecret], cors: false },

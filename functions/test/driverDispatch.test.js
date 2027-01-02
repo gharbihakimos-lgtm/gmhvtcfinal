@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const {
   canReceiveRideOffer,
   getRideAcceptanceMode,
+  selectNextDispatchWave,
 } = require('../driverDispatch');
 
 test('un chauffeur sans course active reçoit une course normalement', () => {
@@ -58,4 +59,23 @@ test('une course déjà terminée libère le chauffeur pour une autre course', (
     getRideAcceptanceMode({ dispatch, activeRide, driverId: 'driver' }),
     'normal',
   );
+});
+
+test('selectNextDispatchWave élargit progressivement le rayon et équilibre la zone', () => {
+  const candidates = [
+    { id: 'd1', distanceKm: 1.2, lastOfferAtMs: 5000 },
+    { id: 'd2', distanceKm: 1.4, lastOfferAtMs: 1000 },
+    { id: 'd3', distanceKm: 8.5, lastOfferAtMs: 0 },
+  ];
+  const wave1 = selectNextDispatchWave(candidates, new Set());
+  assert.equal(wave1.radiusKm, 3);
+  assert.equal(wave1.driver.id, 'd2');
+
+  const wave2 = selectNextDispatchWave(candidates, new Set(['d1', 'd2']));
+  assert.equal(wave2.radiusKm, 12);
+  assert.equal(wave2.driver.id, 'd3');
+
+  const wave3 = selectNextDispatchWave(candidates, new Set(['d1', 'd2', 'd3']));
+  assert.equal(wave3.fallbackToRadar, true);
+  assert.equal(wave3.driver, null);
 });

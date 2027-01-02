@@ -6,6 +6,7 @@ import 'payment_methods_screen.dart';
 import 'profile_screen.dart';
 import 'support_screen.dart';
 import 'diagnostics_screen.dart';
+import 'tutorials_screen.dart';
 
 class _HelpTopic {
   final String category;
@@ -262,6 +263,28 @@ class _HelpScreenState extends State<HelpScreen> {
                   color: context.textPrimary,
                   fontSize: 18,
                   fontWeight: FontWeight.bold)),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.play_circle_outline_rounded, color: context.primary),
+            title: const Text('Guides & tutoriels'),
+            subtitle: Text(
+              'Découvrez comment utiliser GMH VTC étape par étape.',
+              style: TextStyle(color: context.textSecondary, fontSize: 12),
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _open(const TutorialsScreen()),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.work_outline, color: context.primary),
+            title: const Text('Signaler un objet oublié'),
+            subtitle: Text(
+              'Indiquez la course, la date et la description de l’objet.',
+              style: TextStyle(color: context.textSecondary, fontSize: 12),
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _contact('Objet oublié dans un véhicule'),
+          ),
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: Icon(Icons.support_agent, color: context.primary),

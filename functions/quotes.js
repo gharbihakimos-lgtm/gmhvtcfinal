@@ -136,6 +136,40 @@ async function findPromo(db, code, uid) {
   };
 }
 
+const LAUNCH_OFFER_MAX_RIDES = 3;
+const LAUNCH_OFFER_PROMO = {
+  id: 'launch_50_3rides',
+  code: 'BIENVENUE50',
+  discountPercent: 50,
+  discountFixed: 0,
+  maxDiscount: 10, // Plafond 10 € par course, financé 100 % par GMH
+};
+
+async function findLaunchOfferPromo(db, uid, config) {
+  if (!uid || config?.launchOfferEnabled === false) return null;
+  try {
+    const snap = await db.collection('rides')
+      .where('userId', '==', uid)
+      .limit(20)
+      .get();
+    if (!snap || !Array.isArray(snap.docs)) return null;
+    const countedRides = snap.docs.filter((doc) => {
+      const status = doc.data()?.status;
+      return status && status !== 'cancelled' && status !== 'expired' && status !== 'rejected';
+    }).length;
+    if (countedRides >= LAUNCH_OFFER_MAX_RIDES) return null;
+    const percent = Number(config?.launchOfferPercent ?? LAUNCH_OFFER_PROMO.discountPercent);
+    const maxDiscount = Number(config?.launchOfferMaxDiscount ?? LAUNCH_OFFER_PROMO.maxDiscount);
+    return {
+      ...LAUNCH_OFFER_PROMO,
+      discountPercent: Number.isFinite(percent) && percent > 0 ? percent : LAUNCH_OFFER_PROMO.discountPercent,
+      maxDiscount: Number.isFinite(maxDiscount) && maxDiscount > 0 ? maxDiscount : LAUNCH_OFFER_PROMO.maxDiscount,
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
 /**
  * Calcule un devis et l'écrit dans rideQuotes.
  * @param {object} args
@@ -182,7 +216,8 @@ async function createRideQuote({ db, uid, input = {}, now = new Date() }) {
   const route = await routePoint(pickup, destination);
   const config = await getPricingConfig(db);
   const vehicles = resolveVehicles(config);
-  const promo = await findPromo(db, input.promoCode, uid);
+  const manualPromo = await findPromo(db, input.promoCode, uid);
+  const promo = manualPromo || await findLaunchOfferPromo(db, uid, config);
 
   const quote = calculateQuote({
     vehicles,

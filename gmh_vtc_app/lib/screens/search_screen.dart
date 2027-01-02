@@ -43,6 +43,7 @@ class _SearchScreenState extends State<SearchScreen> {
     _controller.dispose();
     _focusNode.dispose();
     _debounce?.cancel();
+    GeocodingService.resetSessionToken();
     super.dispose();
   }
 
@@ -85,7 +86,10 @@ class _SearchScreenState extends State<SearchScreen> {
       _results = results;
       _isSearching = false;
     });
-    if (results.isNotEmpty) Navigator.pop(context, results.first);
+    if (results.isNotEmpty) {
+      final resolved = await GeocodingService.resolvePlace(results.first);
+      if (mounted && resolved != null) Navigator.pop(context, resolved);
+    }
   }
 
   void _showSearchAndSaveFavoriteDialog(String type, String title) {
@@ -647,9 +651,12 @@ class _SearchScreenState extends State<SearchScreen> {
         );
       },
       child: InkWell(
-        onTap: () {
+        onTap: () async {
           HapticFeedback.selectionClick();
-          Navigator.pop(context, place);
+          final resolved = await GeocodingService.resolvePlace(place);
+          if (context.mounted && resolved != null) {
+            Navigator.pop(context, resolved);
+          }
         },
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),

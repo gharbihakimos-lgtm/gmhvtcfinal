@@ -164,12 +164,16 @@ function allocate(totalCents, weights) {
   });
 }
 
-/** Remise en centimes (fixe + pourcentage, comme le client), plafonnée au base. */
+/** Remise en centimes (fixe + pourcentage, plafonnée à maxDiscount et au base). */
 function promoDiscountCents(promo, baseCents) {
   if (!promo || baseCents <= 0) return 0;
   const percent = Math.min(100, Math.max(0, Number(promo.discountPercent) || 0));
   const fixedCents = Math.round(Math.max(0, Number(promo.discountFixed) || 0) * 100);
-  const cents = Math.round(baseCents * percent / 100) + fixedCents;
+  let cents = Math.round(baseCents * percent / 100) + fixedCents;
+  const maxDiscount = Number(promo.maxDiscount);
+  if (Number.isFinite(maxDiscount) && maxDiscount > 0) {
+    cents = Math.min(cents, Math.round(maxDiscount * 100));
+  }
   return Math.min(cents, baseCents);
 }
 

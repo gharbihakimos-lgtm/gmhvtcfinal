@@ -5,13 +5,17 @@ class Place {
   final String address;
   final double lat;
   final double lng;
+  final String? googlePlaceId;
 
   const Place({
     required this.displayName,
     required this.address,
     required this.lat,
     required this.lng,
+    this.googlePlaceId,
   });
+
+  bool get needsResolution => googlePlaceId != null && lat == 0 && lng == 0;
 
   factory Place.fromNominatim(Map<String, dynamic> json) {
     final addr = json['address'] is Map

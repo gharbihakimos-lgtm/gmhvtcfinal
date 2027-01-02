@@ -7,6 +7,7 @@ import 'reservations_screen.dart';
 import 'profile_screen.dart';
 import 'support_screen.dart';
 import 'diagnostics_screen.dart';
+import 'tutorials_screen.dart';
 
 class _HelpTopic {
   final String category;
@@ -22,6 +23,7 @@ const _categories = <(String, IconData)>[
   ('Courses', Icons.directions_car_outlined),
   ('Réservations', Icons.calendar_month_outlined),
   ('Revenus', Icons.euro_outlined),
+  ('Objets perdus', Icons.work_outline),
   ('Compte et application', Icons.person_outline),
   ('Sécurité', Icons.health_and_safety_outlined),
 ];
@@ -98,6 +100,12 @@ const _topics = <_HelpTopic>[
     'Comment modifier mon profil ?',
     'Ouvrez Mon profil depuis le menu, modifiez les informations disponibles et enregistrez les changements.',
     'compte téléphone nom email',
+  ),
+  _HelpTopic(
+    'Objets perdus',
+    'Un passager a oublié un objet dans mon véhicule',
+    'Signalez immédiatement l’objet via le bouton dédié en précisant la course, la date et une description. Notre équipe mettra en relation le passager et vous en toute sécurité.',
+    'oublié téléphone sac portefeuille passager objet trouvé',
   ),
   _HelpTopic(
     'Sécurité',
@@ -242,7 +250,7 @@ class _DriverHelpScreenState extends State<DriverHelpScreen> {
                 ),
             ],
           ),
-          if (_category != null && _category != 'Sécurité')
+          if (_category != null && _category != 'Sécurité' && _category != 'Objets perdus')
             TextButton(
               onPressed: () => _openDestination(_category!),
               child: Text(
@@ -316,6 +324,28 @@ class _DriverHelpScreenState extends State<DriverHelpScreen> {
               fontSize: 18,
               fontWeight: FontWeight.bold,
             ),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.play_circle_outline_rounded, color: context.primary),
+            title: const Text('Guides & tutoriels'),
+            subtitle: Text(
+              'Guides pas à pas pour démarrer et optimiser vos courses.',
+              style: TextStyle(color: context.textSecondary, fontSize: 12),
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _open(const TutorialsScreen()),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.work_outline, color: context.primary),
+            title: const Text('Signaler un objet oublié'),
+            subtitle: Text(
+              'Signalez un objet laissé par un passager dans votre véhicule.',
+              style: TextStyle(color: context.textSecondary, fontSize: 12),
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _contact('Objet oublié par un passager'),
           ),
           ListTile(
             contentPadding: EdgeInsets.zero,

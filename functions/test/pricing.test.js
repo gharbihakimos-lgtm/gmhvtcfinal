@@ -90,6 +90,23 @@ test('promo en pourcentage', () => {
   assert.equal(q.priceCents, 2960);
 });
 
+test('offre de lancement -50 % plafonnée à 10 €', () => {
+  const shortRide = calculateQuote({
+    vehicles, vehicleId: 'eco', distanceKm: 5, durationMinutes: 8, passengers: 1,
+    promo: { discountPercent: 50, discountFixed: 0, maxDiscount: 10 }, now: at(10),
+  });
+  assert.equal(shortRide.promoDiscountCents, Math.round(shortRide.basePriceCents * 0.5));
+  assert.ok(shortRide.promoDiscountCents < 1000);
+
+  const longRide = calculateQuote({
+    vehicles, vehicleId: 'eco', distanceKm: 20, durationMinutes: 20, passengers: 1,
+    promo: { discountPercent: 50, discountFixed: 0, maxDiscount: 10 }, now: at(10),
+  });
+  assert.equal(longRide.basePriceCents, 3700);
+  assert.equal(longRide.promoDiscountCents, 1000);
+  assert.equal(longRide.priceCents, 2700);
+});
+
 test('promo en montant fixe', () => {
   const q = calculateQuote({
     vehicles, vehicleId: 'eco', distanceKm: 20, durationMinutes: 20, passengers: 1,
