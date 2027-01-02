@@ -11,6 +11,7 @@
 
 const { Timestamp } = require('firebase-admin/firestore');
 const { calculateQuote, resolveVehicles } = require('./pricing');
+const { getClientLoyaltyDiscountPromo } = require('./loyaltyPoints');
 
 const OSRM_BASE_URL = process.env.OSRM_BASE_URL || 'https://router.project-osrm.org';
 const QUOTE_TTL_MS = 20 * 60 * 1000;
@@ -145,6 +146,17 @@ const LAUNCH_OFFER_PROMO = {
   maxDiscount: 10, // Plafond 10 € par course, financé 100 % par GMH
 };
 
+async function findUserLoyaltyPromo(db, uid, now = new Date()) {
+  if (!uid) return null;
+  try {
+    const snap = await db.collection('users').doc(uid).get();
+    if (!snap.exists) return null;
+    return getClientLoyaltyDiscountPromo(snap.data() || {}, now);
+  } catch (_) {
+    return null;
+  }
+}
+
 async function findLaunchOfferPromo(db, uid, config) {
   if (!uid || config?.launchOfferEnabled === false) return null;
   try {
@@ -217,7 +229,9 @@ async function createRideQuote({ db, uid, input = {}, now = new Date() }) {
   const config = await getPricingConfig(db);
   const vehicles = resolveVehicles(config);
   const manualPromo = await findPromo(db, input.promoCode, uid);
-  const promo = manualPromo || await findLaunchOfferPromo(db, uid, config);
+  const launchPromo = manualPromo ? null : await findLaunchOfferPromo(db, uid, config);
+  const loyaltyPromo = (manualPromo || launchPromo) ? null : await findUserLoyaltyPromo(db, uid, now);
+  const promo = manualPromo || launchPromo || loyaltyPromo;
 
   const quote = calculateQuote({
     vehicles,
